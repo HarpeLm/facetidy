@@ -1,15 +1,15 @@
 // One file to hand out.
 //
-// `facegrouper pack <out.exe>` writes a copy of this program with the face engine, its two models
+// `facetidy pack <out.exe>` writes a copy of this program with the face engine, its two models
 // and the page put on its end:
 //
 //   [this program][face engine][face finder model][face matcher model][page][footer]
 //
 // The footer is 8 letters ("FGPACK01") and five numbers of 8 bytes each: the four sizes and a stamp
 // that is different for every packing. Started without a command, such a file unpacks those parts
-// into the Face Grouper folder of the user (once per stamp), puts itself there, makes shortcuts and
+// into the FaceTidy folder of the user (once per stamp), puts itself there, makes shortcuts and
 // opens the page. Photos and the data folder are never part of this and are never touched by it.
-namespace facegrouper
+namespace facetidy
 
 const PACK_MAGIC: str = "FGPACK01"
 const PACK_FOOT: u64 = 48
@@ -29,10 +29,10 @@ priv fn get_u64(b: [u8], at: u64) -> u64 {
     v
 }
 
-pub fn engine_in(home: str) -> str { std.path.join(home, "face-grouper.exe") }
+pub fn engine_in(home: str) -> str { std.path.join(home, "facetidy-engine.exe") }
 pub fn page_in(home: str) -> str { std.path.join(home, "ui.html") }
 pub fn data_in(home: str) -> str { std.path.join(home, "data") }
-pub fn app_in(home: str) -> str { std.path.join(home, "FaceGrouper.exe") }
+pub fn app_in(home: str) -> str { std.path.join(home, "FaceTidy.exe") }
 priv fn models_in(home: str) -> str { std.path.join(home, "models") }
 const FINDER: str = "face_detection_yunet_2023mar.onnx"
 const MATCHER: str = "face_recognition_sface_2021dec.onnx"
@@ -159,7 +159,7 @@ pub layer Shortcuts.Windows: Shortcuts needs { Shell } {
 /// A shortcut on the Desktop and one in the Start menu. `link` gives one exact place instead (used by the tests).
 pub fn make_shortcuts(target: str, home: str, link: str) -> bool needs { Shortcuts } {
     if !link.is_empty() { return Shortcuts.make(2, link, target, home) }
-    let desk = Shortcuts.make(0, "Face Grouper", target, home)
-    let menu = Shortcuts.make(1, "Face Grouper", target, home)
+    let desk = Shortcuts.make(0, "FaceTidy", target, home)
+    let menu = Shortcuts.make(1, "FaceTidy", target, home)
     desk && menu
 }

@@ -1,5 +1,5 @@
 // The real Windows Recycle Bin, reached through the small C file in native/recycle.c.
-namespace facegrouper
+namespace facetidy
 
 // Each call sets up and tears down what it needs itself, so it may be called from any thread.
 shareable extern service Shell {

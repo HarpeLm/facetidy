@@ -1,5 +1,5 @@
 // Small helpers shared by the whole app: text, paths and web addresses.
-namespace facegrouper
+namespace facetidy
 
 /// Lower-case the plain letters A to Z; everything else is kept.
 pub fn lower(s: str) -> str {

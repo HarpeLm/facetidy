@@ -6,7 +6,7 @@
 // Files are moved, never copied and never overwritten, and only within the drive of <root>.
 // Files without a named face stay where they are. Every move is written to a list in the
 // data folder, so `unarrange <list>` can put every file back where it was.
-namespace facegrouper
+namespace facetidy
 
 const TOGETHER: str = "_Together"
 
@@ -74,7 +74,7 @@ pub fn port_open(port: u16) -> bool needs { std.sys.Net } {
 
 /// Moving files while the People page is open would leave it showing the old places.
 priv fn must_be_closed(port: u16) needs { std.sys.Net } fails { Problem } {
-    if port != 0 && port_open(port) { fail Problem { why: "Face Grouper is open (port $port). Close it first, then run this again." } }
+    if port != 0 && port_open(port) { fail Problem { why: "FaceTidy is open (port $port). Close it first, then run this again." } }
 }
 
 priv fn clean_root(root: str) -> str fails { Problem } {
@@ -255,10 +255,10 @@ pub fn arrange(data: str, root_in: str, dry: bool, port: u16, which: Which) -> A
     let changed = try {
         rename_paths(data, moved)?
     } catch {
-        _ => fail Problem { why: "the files were moved, but their new places could not be saved; run: facegrouper relink \"$list_path\"" }
+        _ => fail Problem { why: "the files were moved, but their new places could not be saved; run: facetidy relink \"$list_path\"" }
     }
     say("new places saved for $changed files")
-    say("to put every file back: facegrouper unarrange \"$list_path\"")
+    say("to put every file back: facetidy unarrange \"$list_path\"")
     out
 }
 

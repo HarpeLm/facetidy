@@ -1,6 +1,6 @@
 # 📚 Third-party notices
 
-Face Grouper itself is MIT-licensed. It builds on the work of others — thank you! 🙏
+FaceTidy itself is MIT-licensed. It builds on the work of others — thank you! 🙏
 
 ## Language and runtime
 
@@ -22,7 +22,7 @@ The model files are not stored in this repository.
 
 | Tool | Note |
 |---|---|
-| FFmpeg | Used for videos if you have installed it yourself. It is a separate program with its own licence (LGPL/GPL); Face Grouper only starts it. https://ffmpeg.org |
+| FFmpeg | Used for videos if you have installed it yourself. It is a separate program with its own licence (LGPL/GPL); FaceTidy only starts it. https://ffmpeg.org |
 
 ## Rust libraries built into the face engine
 

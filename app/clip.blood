@@ -1,7 +1,7 @@
 // Video Craft: cut a piece out of a video, or save one frame of it as a photo.
 // The cutting itself is done by FFmpeg (the free video tool the scanner also uses); this file
 // decides what to ask of it, starts it, watches it and reports. The original video is only read.
-namespace facegrouper
+namespace facetidy
 
 /// The clip being saved (one at a time). `length_ms` is how long the clip will be.
 pub struct ClipJob { running: bool, done: bool, ok: bool, stopping: bool, pid: u32, out: str, length_ms: u64, problem: str }

@@ -2,7 +2,7 @@
 //   faces.jsonl  one line per scanned photo or video: path, size, date, faces with their face prints
 //   thumbs.bin   the small face pictures, one after another
 //   people.json  which face belongs to which person, and the names you gave
-namespace facegrouper
+namespace facetidy
 
 pub const EMB_DIM: u64 = 128
 

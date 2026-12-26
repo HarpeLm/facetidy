@@ -1,7 +1,7 @@
 // Deleting photo files that you picked on the People page.
 // This is the only part of the app that removes anything from the photo folders.
 // It only ever touches files that are in the index, chosen by group or by face.
-namespace facegrouper
+namespace facetidy
 
 @derive(Copy, Eq)
 pub enum DeleteMode {

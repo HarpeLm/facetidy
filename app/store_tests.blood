@@ -1,4 +1,4 @@
-namespace facegrouper
+namespace facetidy
 
 priv fn sample_line(path: str, extra: str) -> str {
     let e = "0.5"

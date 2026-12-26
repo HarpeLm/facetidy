@@ -1,4 +1,4 @@
-namespace facegrouper
+namespace facetidy
 
 /// A pretend library: `people` different people, each seen `each` times, plus a few strangers.
 priv fn pretend(people: u64, each: u64, strangers: u64) -> Db {

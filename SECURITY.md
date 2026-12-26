@@ -1,6 +1,6 @@
 # 🔐 Security
 
-Face Grouper runs on your own PC and handles private photos, so security and privacy problems matter a lot here.
+FaceTidy runs on your own PC and handles private photos, so security and privacy problems matter a lot here.
 
 ## Reporting a problem
 

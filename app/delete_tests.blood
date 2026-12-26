@@ -1,4 +1,4 @@
-namespace facegrouper
+namespace facetidy
 
 /// A pretend Recycle Bin: files are moved into a folder.
 priv layer RecycleBin.Pretend(move bin: str): RecycleBin needs { std.sys.Fs } {

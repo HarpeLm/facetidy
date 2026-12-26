@@ -5,7 +5,7 @@
 // are read in and put into groups, so the page shows them without a restart.
 //
 // A scan only reads the photos and videos. It never changes or moves them.
-namespace facegrouper
+namespace facetidy
 
 /// A scan started from the page. While `running`, the face engine is at work in its own process.
 pub struct ScanJob {
@@ -140,7 +140,7 @@ pub fn scan_tick(mut s: State) needs { std.sys.Fs, std.sys.Clock, std.sys.Proces
     let taken: Option<bool> = try take_in(mut s)
     if taken.is_none() {
         s.scan.ok = false
-        s.scan.problem = "The scan ended, but its results could not be read. Close Face Grouper and open it again."
+        s.scan.problem = "The scan ended, but its results could not be read. Close FaceTidy and open it again."
     }
 }
 
@@ -175,7 +175,7 @@ pub fn scan_start(mut s: State, roots_in: [str], photos: bool, videos: bool) nee
     // the index on disk must be the one this page shows, or the new faces would be counted wrongly
     let on_disk = try std.sys.Fs.stat(faces_path(s.data))
     if on_disk is .Ok(st) {
-        if st.len != s.db.file_len { fail Problem { why: "Photos were scanned from somewhere else since this page was started. Close Face Grouper and open it again first." } }
+        if st.len != s.db.file_len { fail Problem { why: "Photos were scanned from somewhere else since this page was started. Close FaceTidy and open it again first." } }
     }
     remove_quiet(stop_file(s.data))
     remove_quiet(std.path.join(s.data, "progress.json"))

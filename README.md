@@ -1,11 +1,11 @@
-<h1 align="center">🧑‍🤝‍🧑 Face Grouper</h1>
+<h1 align="center">🧑‍🤝‍🧑 FaceTidy</h1>
 
 <p align="center"><b>Sorts your photos and videos by the people in them.</b><br>
 Free. Open source. Runs on your own PC — nothing is uploaded anywhere. 🔒</p>
 
-https://github.com/user-attachments/assets/e8d105d7-b9d5-40dc-ab8a-106e5f4e9dd3
+https://github.com/user-attachments/assets/6a360d18-e297-47fc-9a51-a6880e2009bc
 
-<p align="center"><sub>▶️ Press play for the one-minute explainer, with a narrator, music and sound. 🔊<br>If it does not play, <a href="https://github.com/adb-lab/face-grouper/raw/main/docs/face-grouper-explainer.mp4">download the video</a>.</sub></p>
+<p align="center"><sub>▶️ Press play for the one-minute explainer, with a narrator, music and sound. 🔊<br>If it does not play, <a href="https://github.com/adb-lab/facetidy/raw/main/docs/facetidy-explainer.mp4">download the video</a>.</sub></p>
 
 ## 📸 Take a look
 
@@ -27,7 +27,7 @@ https://github.com/user-attachments/assets/e8d105d7-b9d5-40dc-ab8a-106e5f4e9dd3
 
 Most of us have years of photos spread over old phones, old laptops and backup drives, in folders nobody understands any more (`New folder (3)`, anyone?).
 
-**Face Grouper looks at every photo and video, finds the faces, and puts the same person together.** You type a name once per person, press **Sort**, and your photos are moved into tidy folders — one per person.
+**FaceTidy looks at every photo and video, finds the faces, and puts the same person together.** You type a name once per person, press **Sort**, and your photos are moved into tidy folders — one per person.
 
 It is a small Windows app. It opens as a page in your browser, but it runs **only on your own computer**. No account, no cloud, no subscription.
 
@@ -54,13 +54,13 @@ It is a small Windows app. It opens as a page in your browser, but it runs **onl
 ## 🔒 Your photos stay yours
 
 - Everything runs on your PC. The page you see is served from your own computer (`127.0.0.1`).
-- Face Grouper does not upload photos, faces or names, and it has no account system and no tracking.
+- FaceTidy does not upload photos, faces or names, and it has no account system and no tracking.
 - Scanning only **reads** your files. Files that live only in the cloud (OneDrive "online-only") are skipped, so nothing is downloaded behind your back.
 - Your list of names is a plain file on your own disk.
 
 ## 🚀 Get started (for everyone)
 
-1. Download **`FaceGrouper.exe`** from the [Releases page](../../releases) (if there is no release yet, see "Build it yourself" below).
+1. Download **`FaceTidy.exe`** from the [Releases page](../../releases) (if there is no release yet, see "Build it yourself" below).
 2. Double-click it. The first start sets itself up in your user folder, adds a shortcut to the Desktop and Start menu, and opens the page in your browser.
 3. Press **Scan** and choose where your photos are.
 4. Give the groups names, then press **Sort** when you are happy.
@@ -68,6 +68,7 @@ It is a small Windows app. It opens as a page in your browser, but it runs **onl
 **Good to know**
 
 - 🪟 Windows 10 or 11, 64-bit.
+- 🔁 Did you use this app when it was called **Face Grouper**? Just open the new `FaceTidy.exe`. It keeps using your old folder, so your names and groups stay.
 - 🎞️ Videos and Video Craft need **FFmpeg**, a free video tool. Install it once with: `winget install Gyan.FFmpeg.Essentials`
 - 🛡️ The file is not signed with a paid certificate, so Windows may show a "Windows protected your PC" notice the first time. That is normal for small free apps; build it yourself if you prefer.
 - 📦 It needs the Microsoft Visual C++ runtime, which most PCs already have.
@@ -107,11 +108,11 @@ You need:
 # 1. get the two face models (about 37 MB, checked against known SHA-256 values)
 .\scripts\get-models.ps1
 
-# 2. build the engine, the app, and pack everything into one FaceGrouper.exe
+# 2. build the engine, the app, and pack everything into one FaceTidy.exe
 .\scripts\build.ps1
 ```
 
-The result is `dist\FaceGrouper.exe` — the app, the engine, both models and the page in **one file**.
+The result is `dist\FaceTidy.exe` — the app, the engine, both models and the page in **one file**.
 
 Working on it day to day:
 
@@ -123,7 +124,7 @@ blood test           # run the Blood tests
 
 ```powershell
 # run the app straight from the source tree, on a throwaway data folder
-.\dist\facegrouper-app.exe serve --data .\scratch\data --port 8795 --ui .\app\ui.html --engine .\dist\face-grouper.exe
+.\dist\facetidy-app.exe serve --data .\scratch\data --port 8795 --ui .\app\ui.html --engine .\dist\facetidy-engine.exe
 ```
 
 ### 🗂️ What is where
@@ -140,8 +141,8 @@ blood test           # run the Blood tests
 
 ```powershell
 cd app; blood test; cd ..
-python tests\pretend.py    .\scratch .\dist\FaceGrouper.exe .\app\ui.html
-python tests\craft_test.py .\scratch .\dist\FaceGrouper.exe .\app\ui.html .\dist\face-grouper.exe .\models
+python tests\pretend.py    .\scratch .\dist\FaceTidy.exe .\app\ui.html
+python tests\craft_test.py .\scratch .\dist\FaceTidy.exe .\app\ui.html .\dist\facetidy-engine.exe .\models
 ```
 
 The Python tests need Python 3 with **Pillow** (`pip install pillow`), and `craft_test.py` also needs **FFmpeg** on your PATH (it makes its own test video).
@@ -171,7 +172,7 @@ One firm rule: **never put real photos, faces, names or personal file paths in a
 
 ## 📜 Licence
 
-Face Grouper is free software under the [MIT licence](LICENSE).
+FaceTidy is free software under the [MIT licence](LICENSE).
 The parts it builds on have their own licences — see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 Made by **ADB Lab** and contributors. 💙

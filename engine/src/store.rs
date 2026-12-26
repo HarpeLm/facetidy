@@ -216,7 +216,7 @@ pub fn remove_photos(data: &Path, gone: &HashSet<u32>, db: &Db, people: &mut Peo
             drop(wr);
             let _ = fs::remove_file(&nf_tmp);
             let _ = fs::remove_file(new_people(data));
-            anyhow::bail!("the list of scanned photos changed on disk; close and reopen Face Grouper");
+            anyhow::bail!("the list of scanned photos changed on disk; close and reopen FaceTidy");
         }
         wr.flush()?;
         wr.get_ref().sync_all()?;
@@ -229,7 +229,7 @@ pub fn remove_photos(data: &Path, gone: &HashSet<u32>, db: &Db, people: &mut Peo
 
     let fresh = load_file(&faces_path(data))?;
     if fresh.photos.len() != kept || fresh.faces.len() != next.assign.len() {
-        anyhow::bail!("the index does not add up after the removal; close and reopen Face Grouper");
+        anyhow::bail!("the index does not add up after the removal; close and reopen FaceTidy");
     }
     *people = next;
     Ok(fresh)

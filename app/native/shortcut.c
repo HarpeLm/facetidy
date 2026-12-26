@@ -36,7 +36,7 @@ int fg_shortcut(int where, const unsigned short *name, size_t name_n, const unsi
     if (SUCCEEDED(hr)) {
         link->lpVtbl->SetPath(link, (const wchar_t *)target);
         link->lpVtbl->SetWorkingDirectory(link, (const wchar_t *)dir);
-        link->lpVtbl->SetDescription(link, L"Face Grouper: find and sort the people in your photos");
+        link->lpVtbl->SetDescription(link, L"FaceTidy: find and sort the people in your photos");
         IPersistFile *file = NULL;
         hr = link->lpVtbl->QueryInterface(link, &FG_IID_IPersistFile, (void **)&file);
         if (SUCCEEDED(hr)) {

@@ -60,7 +60,7 @@ fn names_in(dir: &str) -> HashSet<String> {
 fn must_be_closed(port: u16) -> Result<()> {
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
     if std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(400)).is_ok() {
-        bail!("Face Grouper is open (port {port}). Close it first, then run this again.");
+        bail!("FaceTidy is open (port {port}). Close it first, then run this again.");
     }
     Ok(())
 }
@@ -171,9 +171,9 @@ pub fn arrange(data: &Path, root: &str, dry: bool, port: u16) -> Result<()> {
         println!("  {p}: {why}");
     }
     println!("list of moves: {}", list_path.display());
-    let changed = store::rename_paths(data, &moved).with_context(|| format!("the photos were moved, but their new places could not be saved; run: face-grouper relink \"{}\"", list_path.display()))?;
+    let changed = store::rename_paths(data, &moved).with_context(|| format!("the photos were moved, but their new places could not be saved; run: facetidy-engine relink \"{}\"", list_path.display()))?;
     println!("new places saved for {changed} photos");
-    println!("to put every photo back: face-grouper unarrange \"{}\"", list_path.display());
+    println!("to put every photo back: facetidy-engine unarrange \"{}\"", list_path.display());
     Ok(())
 }
 

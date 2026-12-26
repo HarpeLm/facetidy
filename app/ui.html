@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Face Grouper</title>
+<title>FaceTidy</title>
 <style>
 /* Everything on this page is served from this computer. It loads nothing from the internet. */
 :root {
@@ -451,7 +451,7 @@ canvas.hist { flex: 1; min-width: 0; height: 58px; border-radius: 12px; backgrou
 <header id="bar" class="glass">
   <div class="brand">
     <svg viewBox="0 0 26 26" fill="none" aria-hidden="true"><rect x="1.5" y="1.5" width="23" height="23" rx="8" stroke="currentColor" stroke-width="1.6" opacity=".55"/><circle cx="10" cy="11" r="3.4" fill="var(--accent)"/><circle cx="17.2" cy="13.4" r="2.5" fill="currentColor" opacity=".8"/><path d="M5 20.5c1-3 3-4.4 5-4.4s4 1.400 5 4.400" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
-    <span>Face Grouper</span>
+    <span>FaceTidy</span>
   </div>
   <div class="tabs" role="tablist" aria-label="Views">
     <div class="pill"></div>
@@ -676,7 +676,7 @@ function drawPeople() {
   if (!lastStats.photos) {
     // a library with nothing in it yet: one clear thing to do
     const go = h('button', { class: 'btn primary', text: 'Scan my photos' }); go.onclick = openScan;
-    view.replaceChildren(h('div', { class: 'welcome glass' }, h('div', { class: 'orb' }), h('h1', { text: 'Find the people in your photos' }), h('p', { class: 'note', text: 'Pick the folders to look through. Face Grouper finds the faces, puts the same person together, and you give each person a name. Everything stays on this PC.' }), h('div', { class: 'row', style: 'justify-content:center' }, go)));
+    view.replaceChildren(h('div', { class: 'welcome glass' }, h('div', { class: 'orb' }), h('h1', { text: 'Find the people in your photos' }), h('p', { class: 'note', text: 'Pick the folders to look through. FaceTidy finds the faces, puts the same person together, and you give each person a name. Everything stays on this PC.' }), h('div', { class: 'row', style: 'justify-content:center' }, go)));
     drawDock(); drawScan(); return;
   }
   const out = [hero(lastStats)];
@@ -1242,11 +1242,11 @@ function paintScan(rebuild) {
   };
   cancel.onclick = closeSheet;
   fill(box, h('h3', { text: 'Scan for faces' }),
-    h('p', { class: 'note', text: 'Face Grouper looks through the folders you tick and finds the people in them. Files are only read: nothing is moved, changed or sent anywhere. Files it has seen before are skipped, so scanning again is quick.' }),
+    h('p', { class: 'note', text: 'FaceTidy looks through the folders you tick and finds the people in them. Files are only read: nothing is moved, changed or sent anywhere. Files it has seen before are skipped, so scanning again is quick.' }),
     h('div', { class: 'setting' }, h('div', { class: 'lab', text: 'Where to look' }), chips),
     h('div', { class: 'setting' }, h('div', { class: 'line' }, h('div', {}, h('div', { class: 'lab', text: 'Photos' }), h('div', { class: 'note', text: 'JPG, PNG, WebP, GIF, BMP and TIFF pictures.' })), swP)),
     h('div', { class: 'setting' }, h('div', { class: 'line' }, h('div', {}, h('div', { class: 'lab', text: 'Videos' }), h('div', { class: 'note', text: pl.ffmpeg ? 'One picture every two seconds is looked at. Videos take much longer than photos.' : 'Videos need FFmpeg, a free tool that is not on this PC yet.' })), swV),
-      pl.ffmpeg ? null : h('div', { class: 'note' }, 'To add it, run this in a terminal, then close Face Grouper and open it again:', h('code', { class: 'cmd', text: 'winget install Gyan.FFmpeg.Essentials' }))),
+      pl.ffmpeg ? null : h('div', { class: 'note' }, 'To add it, run this in a terminal, then close FaceTidy and open it again:', h('code', { class: 'cmd', text: 'winget install Gyan.FFmpeg.Essentials' }))),
     h('div', { class: 'setting' }, sum),
     h('div', { class: 'row', style: 'margin-top:0' }, cancel, h('span', { class: 'grow' }), start));
   fresh();
@@ -1626,7 +1626,7 @@ async function openVideoCraft(photo, info) {
     shotBtn.onclick = async () => { shotBtn.disabled = true; try { const r = await api('/api/clip/frame', { photo, at: now() }); toast('Saved ' + r.name); note.replaceChildren(h('p', { text: 'Saved ' + r.name + ' next to the video.' }), showFile(r.path)); } catch (e) { toast(e.message); } shotBtn.disabled = false; };
     const note = h('div', { class: 'rowbtns', style: 'align-items:center' });
     const need = h('div', { style: 'display:contents' });
-    loadPlaces().then(p => { if (!p.ffmpeg && craft === st) { go.disabled = shotBtn.disabled = true; need.append(h('p', { text: 'Cutting needs FFmpeg, a free video tool that is not on this PC yet. Install it with this line in PowerShell, then open Face Grouper again:' }), h('code', { class: 'cmd', text: 'winget install Gyan.FFmpeg.Essentials' })); } }).catch(() => {});
+    loadPlaces().then(p => { if (!p.ffmpeg && craft === st) { go.disabled = shotBtn.disabled = true; need.append(h('p', { text: 'Cutting needs FFmpeg, a free video tool that is not on this PC yet. Install it with this line in PowerShell, then open FaceTidy again:' }), h('code', { class: 'cmd', text: 'winget install Gyan.FFmpeg.Essentials' })); } }).catch(() => {});
     return [h('h4', { text: 'The clip' }), h('div', { class: 'trow' }, h('span', { text: 'Start' }), startIn, hereS), h('div', { class: 'trow' }, h('span', { text: 'End' }), endIn, hereE), h('p', {}, lenEl),
       h('h4', { text: 'How to cut' }), ...ways, sound, need, go, shotBtn, note, h('p', { text: 'The clip is saved as a new file next to the video. The video itself is not changed.' })];
   }

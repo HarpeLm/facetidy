@@ -64,7 +64,7 @@ ex = lambda folder, name: os.path.exists(os.path.join(lib, folder, name))
 try:
     s = get('/api/summary')[1]; gen = s['gen']
     check('summary counts', (s['photos'], s['videos'], s['faces'], s['people'], s['named'], s['ungrouped']) == (9, 1, 10, 3, 2, 1), s)
-    st, page, _ = get('/', raw=True); check('page served', st == 200 and b'Face Grouper' in page)
+    st, page, _ = get('/', raw=True); check('page served', st == 200 and b'FaceTidy' in page)
     st, t, hd = get('/thumb?id=0', raw=True); check('thumbnail bytes', st == 200 and t.startswith(b'\xff\xd8thumb-a1.jpg'), t[:20])
     st, ph, hd = get('/photo?id=0', raw=True); check('photo bytes', st == 200 and ph.startswith(b'\xff\xd8pretend photo a1.jpg'))
     st, vd, hd = get('/photo?id=7', headers={'Range': 'bytes=10-29'}, raw=True); check('video piece (range)', st == 206 and len(vd) == 20 and hd.get('Content-Range', '').startswith('bytes 10-29/'), (st, len(vd), hd.get('Content-Range')))

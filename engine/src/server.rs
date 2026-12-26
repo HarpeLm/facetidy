@@ -447,7 +447,7 @@ fn post(st: &State, path: &str, body: Value) -> Result<Value> {
                 return Err(anyhow!("{STALE}"));
             }
             if std::fs::metadata(store::faces_path(&st.data)).map(|m| m.len()).ok() != Some(db.file_len) {
-                return Err(anyhow!("photos were scanned since this page was started; close and reopen Face Grouper first"));
+                return Err(anyhow!("photos were scanned since this page was started; close and reopen FaceTidy first"));
             }
             let plan = delete::plan(&db, &people, &ids(&body["persons"]), &ids(&body["faces"]), body["src"].as_str().unwrap_or(""))?;
             let targets = plan.targets(body["include_shared"].as_bool().unwrap_or(false));

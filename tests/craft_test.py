@@ -6,7 +6,7 @@ sc, exe, ui, engine, models = [os.path.normpath(a) for a in sys.argv[1:6]]
 stamp = time.strftime('%H%M%S')
 root = os.path.join(sc, 'craft-' + stamp); lib = os.path.join(root, 'lib'); data = os.path.join(root, 'data'); app = os.path.join(root, 'app')
 os.makedirs(os.path.join(lib, 'pics')); os.makedirs(os.path.join(lib, 'vids')); os.makedirs(app)
-shutil.copy2(engine, os.path.join(app, 'face-grouper.exe')); shutil.copytree(models, os.path.join(app, 'models'))
+shutil.copy2(engine, os.path.join(app, 'facetidy-engine.exe')); shutil.copytree(models, os.path.join(app, 'models'))
 
 def gradient(w, h):
     im = Image.new('RGB', (w, h)); px = im.load()
@@ -25,7 +25,7 @@ sha = lambda p: hashlib.sha256(open(p, 'rb').read()).hexdigest()
 before = {p: sha(os.path.join(lib, p)) for p in ('pics/a.jpg', 'pics/b.jpg', 'pics/c.png', 'vids/v.mp4')}
 
 port = 8795; base = f'http://127.0.0.1:{port}'
-srv = subprocess.Popen([exe, 'serve', '--data', data, '--port', str(port), '--ui', ui, '--engine', os.path.join(app, 'face-grouper.exe')], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+srv = subprocess.Popen([exe, 'serve', '--data', data, '--port', str(port), '--ui', ui, '--engine', os.path.join(app, 'facetidy-engine.exe')], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 time.sleep(1.5)
 fails = []
 def check(name, ok, extra=''):

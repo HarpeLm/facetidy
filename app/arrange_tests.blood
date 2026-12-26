@@ -1,4 +1,4 @@
-namespace facegrouper
+namespace facetidy
 
 test "folder names Windows accepts" {
     assert folder_name("  Ali  ") == "Ali"

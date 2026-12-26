@@ -9,7 +9,7 @@
 // 4. Groups that match a person you already named go to that person.
 // 5. Faces still alone join a group only if they resemble its faces on average.
 // People you named, hid or edited by hand are never reshuffled.
-namespace facegrouper
+namespace facetidy
 
 const LINKS: u64 = 48
 const NOBODY: u64 = std.u64.MAX

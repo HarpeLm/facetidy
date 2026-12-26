@@ -1,6 +1,6 @@
 # 💙 Code of Conduct
 
-We want Face Grouper to be a friendly project for everyone, whatever their experience, background or identity.
+We want FaceTidy to be a friendly project for everyone, whatever their experience, background or identity.
 
 ## Please do
 

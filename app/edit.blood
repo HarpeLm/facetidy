@@ -2,7 +2,7 @@
 // The page sends what the sliders say; this side makes the picture with `render` (craft.blood).
 // Reading a photo file into pixels and writing pixels as a JPEG is asked of the face engine,
 // because Blood has no JPEG reader. The original photo is only ever read: saving makes a new file.
-namespace facegrouper
+namespace facetidy
 
 /// The long side of the picture shown while editing.
 const PREVIEW_EDGE: str = "1400"

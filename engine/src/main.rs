@@ -1,13 +1,13 @@
-//! face-grouper: find the faces in a photo library and group them by person.
+//! facetidy-engine: find the faces in a photo library and group them by person.
 //!
-//!   face-grouper scan <folder> [<folder>...]   find faces (can be stopped and resumed)
-//!   face-grouper scan-video <folder>...        find the people in videos (needs ffmpeg)
-//!   face-grouper group                         put the faces into groups, one per person
-//!   face-grouper serve                         open the People page at http://127.0.0.1:8765
-//!   face-grouper stats                         numbers only
-//!   face-grouper arrange <folder> [--dry]      move photos into <folder>\<Name>\ per named person
-//!   face-grouper unarrange <list>              put the photos of one arrange run back
-//!   face-grouper relink <list>                 save the new places if arrange was cut short
+//!   facetidy-engine scan <folder> [<folder>...]   find faces (can be stopped and resumed)
+//!   facetidy-engine scan-video <folder>...        find the people in videos (needs ffmpeg)
+//!   facetidy-engine group                         put the faces into groups, one per person
+//!   facetidy-engine serve                         open the People page at http://127.0.0.1:8765
+//!   facetidy-engine stats                         numbers only
+//!   facetidy-engine arrange <folder> [--dry]      move photos into <folder>\<Name>\ per named person
+//!   facetidy-engine unarrange <list>              put the photos of one arrange run back
+//!   facetidy-engine relink <list>                 save the new places if arrange was cut short
 //!
 //! Options: --data <dir>  --models <dir>  --threads <n>  --limit <n>  --threshold <0..1>
 //!          --merge <0..1>  --port <n>
@@ -303,8 +303,8 @@ fn main() -> Result<()> {
             }
         }
         _ => {
-            println!("face-grouper scan <folder>... | scan-video <folder>... | group | serve | stats [hist] | info | check <photo>");
-            println!("face-grouper arrange <folder> [--dry] | unarrange <list> | relink <list>");
+            println!("facetidy-engine scan <folder>... | scan-video <folder>... | group | serve | stats [hist] | info | check <photo>");
+            println!("facetidy-engine arrange <folder> [--dry] | unarrange <list> | relink <list>");
             println!("options: --data <dir> --models <dir> --threads <n> --limit <n> --threshold <0..1> --merge <0..1> --port <n>");
         }
     }

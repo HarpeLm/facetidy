@@ -1,9 +1,9 @@
-// Face Grouper: finds the people in your photos and videos, lets you name them,
+// FaceTidy: finds the people in your photos and videos, lets you name them,
 // and sorts or deletes files by person. Everything stays on this computer.
 //
 // This program is the app itself (page server, index, grouping, sorting, deleting).
 // Finding faces in pixels is done by the separate face engine, which this program starts for scans.
-namespace facegrouper
+namespace facetidy
 
 priv struct Opts { cmd: str, rest: Vec<str>, data: str, ui: str, engine: str, port: u16, dry: bool, videos_only: bool, threshold: f32, merge: f32, passed: Vec<str>, home: str, models: str, link: str, shortcuts: bool, browser: bool }
 
@@ -16,7 +16,7 @@ priv fn parse_args(args: [str], home: str) -> Opts fails { Problem } {
     let o = Opts {
         // started with nothing after its name (a double click): set up if needed and open the page
         cmd: if args.len() > 0 { args[0].clone() } else { "open" }, rest: [], data: std.path.join(home, "data"), ui: std.path.join(home, "ui.html"),
-        engine: std.path.join(home, "face-grouper.exe"), port: 8765, dry: false, videos_only: false, threshold: 0.6, merge: 0.35, passed: [],
+        engine: std.path.join(home, "facetidy-engine.exe"), port: 8765, dry: false, videos_only: false, threshold: 0.6, merge: 0.35, passed: [],
         home: "", models: std.path.join(home, "models"), link: "", shortcuts: true, browser: true,
     }
     let i: u64 = 1
@@ -127,16 +127,20 @@ priv fn run(args: [str]) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std
     match o.cmd {
         "serve" => { serve(o, false)? }
         "open" => {
-            // The one-file app: put its parts into the Face Grouper folder of this user (once), then open the page.
+            // The one-file app: put its parts into the FaceTidy folder of this user (once), then open the page.
             let running = port_open(o.port)
             if read_pack(exe) is .Some(p) {
                 let base = std.sys.Env.var("USERPROFILE") ?? split_name(exe).0
-                let home = if o.home.is_empty() { "$base\\FaceGrouper" } else { o.home.replace("/", "\\") }
+                // The app was first called FaceGrouper: someone who set it up under that name keeps that folder, and the names in it.
+                let fresh = "$base\\FaceTidy"
+                let first = "$base\\FaceGrouper"
+                let keep_first = !(try std.sys.Fs.stat(fresh)).is_ok() && (try std.sys.Fs.stat("$first\\data")).is_ok()
+                let home = if !o.home.is_empty() { o.home.replace("/", "\\") } else if keep_first { first } else { fresh }
                 if !running {
-                    say("Setting up Face Grouper in $home")
+                    say("Setting up FaceTidy in $home")
                     unpack(exe, p, home)?
                     // a copy of this file lives in that folder, so the shortcuts keep working when the download is deleted
-                    let here = "$home\\FaceGrouper.exe"
+                    let here = "$home\\FaceTidy.exe"
                     let same_file = lower(exe.replace("/", "\\")) == lower(here)
                     if !same_file {
                         let _ = try std.sys.Fs.copy_file(exe, here)
@@ -144,7 +148,7 @@ priv fn run(args: [str]) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std
                     let target = if (try std.sys.Fs.stat(here)).is_ok() { here.clone() } else { exe.replace("/", "\\") }
                     if o.shortcuts || !o.link.is_empty() { let _ = make_shortcuts(target, home, o.link) }
                 } else if !is_unpacked(p, home) {
-                    say("Face Grouper is already open, in an older version.")
+                    say("FaceTidy is already open, in an older version.")
                     say("Close its window first, then open this file again to update it.")
                     std.sys.Clock.sleep(std.time.Duration { ns: 8000000000 })
                 }
@@ -153,14 +157,14 @@ priv fn run(args: [str]) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std
                 o.engine = engine_in(home)
             }
             if running {
-                say("Face Grouper is already running. Opening its page.")
+                say("FaceTidy is already running. Opening its page.")
                 if o.browser { open_page(o.port) }
             } else {
                 serve(o, o.browser)?
             }
         }
         "pack" => {
-            if o.rest.is_empty() { fail Problem { why: "give the name of the file to write, for example FaceGrouper.exe" } }
+            if o.rest.is_empty() { fail Problem { why: "give the name of the file to write, for example FaceTidy.exe" } }
             let size = pack(exe, o.rest[0], o.engine, o.models, o.ui)?
             say("wrote ${o.rest[0]} (${size / 1048576} MB): the app, the face engine, both models and the page in one file")
         }
@@ -209,11 +213,11 @@ priv fn run(args: [str]) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std
             let _ = std.sys.Process.run_status(cmd)?
         }
         _ => {
-            say("facegrouper serve | group | stats | scan <folder>... | scan-video <folder>...")
-            say("facegrouper arrange <folder> [--dry] [--videos-only] | unarrange <list> | relink <list>")
-            say("facegrouper pack <out.exe> [--engine <file>] [--models <dir>] [--ui <file>]   one file to hand out")
-            say("facegrouper open [--home <dir>] [--no-shortcuts] [--no-browser]              what a double click does")
-            say("options: --data <dir> --port <n> --ui <file> --engine <face-grouper.exe> --threshold <0..1> --merge <0..1>")
+            say("facetidy serve | group | stats | scan <folder>... | scan-video <folder>...")
+            say("facetidy arrange <folder> [--dry] [--videos-only] | unarrange <list> | relink <list>")
+            say("facetidy pack <out.exe> [--engine <file>] [--models <dir>] [--ui <file>]   one file to hand out")
+            say("facetidy open [--home <dir>] [--no-shortcuts] [--no-browser]              what a double click does")
+            say("options: --data <dir> --port <n> --ui <file> --engine <facetidy-engine.exe> --threshold <0..1> --merge <0..1>")
         }
     }
 }

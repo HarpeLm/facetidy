@@ -1,4 +1,4 @@
-namespace facegrouper
+namespace facetidy
 
 test "places and folders" {
     assert in_src("G:\\Phone Backups\\a.jpg", "g:\\phone backups\\")

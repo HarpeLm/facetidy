@@ -1,6 +1,6 @@
 # End-to-end test of the Scan and Sort actions on a throwaway library inside the scratch folder.
 import json, os, sys, shutil, time, subprocess, urllib.request, urllib.error, urllib.parse
-# Usage: scan_sort.py <scratch folder> <facegrouper exe> <ui.html> <engine exe> <models folder> <your sample photos>
+# Usage: scan_sort.py <scratch folder> <facetidy exe> <ui.html> <engine exe> <models folder> <your sample photos>
 # <your sample photos> is a folder you supply: two or more sub-folders with photos of faces (JPEG) and, if you like,
 # a small MP4 or two. They are only read and copied into the scratch folder; the test never changes them.
 if len(sys.argv) < 7: sys.exit(__doc__ or 'usage: scan_sort.py <scratch> <exe> <ui.html> <engine> <models> <sample photos>')
@@ -10,7 +10,7 @@ root = os.path.join(sc, 'e2e-' + stamp); lib = os.path.join(root, 'lib'); data =
 os.makedirs(lib); os.makedirs(app)
 inside = lambda p: os.path.normcase(os.path.normpath(p)).startswith(os.path.normcase(root) + os.sep)
 # the engine with its models next to it, as in the installed app
-shutil.copy2(engine, os.path.join(app, 'face-grouper.exe')); shutil.copytree(models, os.path.join(app, 'models'))
+shutil.copy2(engine, os.path.join(app, 'facetidy-engine.exe')); shutil.copytree(models, os.path.join(app, 'models'))
 # copies of a few of your sample photos and one or two small videos (the originals are only read)
 picked = 0
 folders = sorted((d for d in os.listdir(src) if os.path.isdir(os.path.join(src, d)) and not d.startswith('_')),
@@ -33,7 +33,7 @@ os.makedirs(os.path.join(lib, 'empty-one'))
 open(os.path.join(lib, 'phone', 'notes.txt'), 'w').write('not a photo')
 print('library:', picked, 'photos,', vid, 'videos in', root)
 port = 8797; base = f'http://127.0.0.1:{port}'
-srv = subprocess.Popen([exe, 'serve', '--data', data, '--port', str(port), '--ui', ui, '--engine', os.path.join(app, 'face-grouper.exe')],
+srv = subprocess.Popen([exe, 'serve', '--data', data, '--port', str(port), '--ui', ui, '--engine', os.path.join(app, 'facetidy-engine.exe')],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 time.sleep(1.5)
 gen = 0; fails = []

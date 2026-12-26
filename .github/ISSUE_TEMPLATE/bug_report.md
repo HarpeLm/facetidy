@@ -14,7 +14,7 @@ labels: bug
 
 **Your setup**
 - Windows version:
-- Face Grouper version or commit:
+- FaceTidy version or commit:
 - Roughly how many photos / videos:
 
 ⚠️ Please do **not** attach real photos, faces, names or personal file paths. Use made-up pictures or blur them.

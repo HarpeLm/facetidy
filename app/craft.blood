@@ -6,7 +6,7 @@
 //
 // Order of the steps: heal spots (on the photo as it was taken) -> turn, mirror, straighten, crop
 // -> light and colour -> edge darkening -> sharpening.
-namespace facegrouper
+namespace facetidy
 
 /// A pixel file starts with 8 letters and 4 numbers (width, height, full width, full height).
 pub const RAW_HEAD: u64 = 24

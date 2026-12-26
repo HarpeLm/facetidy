@@ -1,6 +1,6 @@
 // Changing the index on disk: taking deleted photos out, and writing new places after a move.
 // Every change is written whole under another name first and only then put in place.
-namespace facegrouper
+namespace facetidy
 
 /// Something went wrong that the person using the app should read.
 pub struct Problem { why: str }
@@ -113,7 +113,7 @@ pub fn remove_photos(dir: str, gone: Set<u32>, db: Db, mut people: People) -> Db
     }
     if pid.to_u64() != db.photos.len() {
         remove_quiet(new_people(dir))
-        fail Problem { why: "the list of scanned photos changed on disk; close and reopen Face Grouper" }
+        fail Problem { why: "the list of scanned photos changed on disk; close and reopen FaceTidy" }
     }
     let nf_tmp = std.path.join(dir, "faces.jsonl.tmp")
     std.sys.Fs.write_durable(nf_tmp, out.view_of(), std.os.SyncMode.Stable)?
@@ -125,7 +125,7 @@ pub fn remove_photos(dir: str, gone: Set<u32>, db: Db, mut people: People) -> Db
 
     let fresh = load_file(faces_path(dir))?
     if fresh.photos.len() != kept || fresh.faces.len() != next.assign.len() {
-        fail Problem { why: "the index does not add up after the removal; close and reopen Face Grouper" }
+        fail Problem { why: "the index does not add up after the removal; close and reopen FaceTidy" }
     }
     people = move next
     fresh

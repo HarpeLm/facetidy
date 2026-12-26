@@ -1,4 +1,4 @@
-# 🤝 Contributing to Face Grouper
+# 🤝 Contributing to FaceTidy
 
 Thank you for wanting to help! This project is open to everyone, beginners included.
 
@@ -11,7 +11,7 @@ Thank you for wanting to help! This project is open to everyone, beginners inclu
 
 ## 🔒 The privacy rule (please read)
 
-Face Grouper handles very personal things: photos, faces and names. So:
+FaceTidy handles very personal things: photos, faces and names. So:
 
 - **Never** attach real photos of people, face thumbnails, name lists or data files (`people.json`, `faces.jsonl`, `thumbs.bin`) to an issue or pull request.
 - **Never** paste real file paths that show a person's name or user name.
@@ -33,8 +33,8 @@ See "Build it yourself" in the [README](README.md). In short:
 
 ```powershell
 cd app; blood check; blood test; cd ..
-python tests\pretend.py    .\scratch .\dist\FaceGrouper.exe .\app\ui.html
-python tests\craft_test.py .\scratch .\dist\FaceGrouper.exe .\app\ui.html .\dist\face-grouper.exe .\models
+python tests\pretend.py    .\scratch .\dist\FaceTidy.exe .\app\ui.html
+python tests\craft_test.py .\scratch .\dist\FaceTidy.exe .\app\ui.html .\dist\facetidy-engine.exe .\models
 ```
 
 - Keep changes small and focused; one idea per pull request.
@@ -47,7 +47,7 @@ python tests\craft_test.py .\scratch .\dist\FaceGrouper.exe .\app\ui.html .\dist
 - **Originals are sacred.** The editors only read the original and save a new file next to it. Never overwrite.
 - **Scanning only reads.** It must never write into photo folders or force cloud-only files to download.
 - **Plain words in the page.** Write for someone who is not a programmer.
-- **Blood code** lives in one namespace (`facegrouper`), so function names must be unique across files.
+- **Blood code** lives in one namespace (`facetidy`), so function names must be unique across files.
 - The page (`app/ui.html`) is one plain HTML file with no build step and no outside libraries. Please keep it that way.
 
 ## 📜 Licence

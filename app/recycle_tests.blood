@@ -1,14 +1,14 @@
-namespace facegrouper
+namespace facetidy
 
 test "a file really goes to the Windows Recycle Bin" {
     provide { std.sys.Host, RecycleBin.Windows } {
         let t = std.r#test.TempDir.with_prefix("fg")?
         defer std.r#test.TempDir.close_quiet(move t)
-        let a = "${t.path()}\\face grouper recycle test é.txt"
-        let b = "${t.path()}\\face grouper recycle test 2.txt"
+        let a = "${t.path()}\\facetidy recycle test é.txt"
+        let b = "${t.path()}\\facetidy recycle test 2.txt"
         let keep = "${t.path()}\\keep.txt"
-        std.sys.Fs.write(a, std.bytes.of_str("test file made by Face Grouper's own tests; safe to delete"))?
-        std.sys.Fs.write(b, std.bytes.of_str("test file made by Face Grouper's own tests; safe to delete"))?
+        std.sys.Fs.write(a, std.bytes.of_str("test file made by FaceTidy's own tests; safe to delete"))?
+        std.sys.Fs.write(b, std.bytes.of_str("test file made by FaceTidy's own tests; safe to delete"))?
         std.sys.Fs.write(keep, std.bytes.of_str("stays"))?
         RecycleBin.send([a.clone(), b.clone()])
         assert !std.sys.Fs.exists(a)? && !std.sys.Fs.exists(b)?

@@ -1,6 +1,6 @@
 // The People page: a small web server on this computer only (127.0.0.1).
 // It serves the page, the face pictures, the original photos and videos, and saves the names you give.
-namespace facegrouper
+namespace facetidy
 
 /// `ffmpeg`: 0 = not asked yet, 1 = there, 2 = missing. `home` is the user's own folder (C:\\Users\\name).
 pub struct State { data: str, ui: str, port: u16, db: Db, people: People, engine: str, home: str, scan: ScanJob, ffmpeg: u8, edit: EditSession, clip: ClipJob }
@@ -575,7 +575,7 @@ priv fn act(mut s: State, route: u32, b: Body) -> http.Response needs { std.sys.
             if (b.gen ?? std.u64.MAX) != s.db.file_len { fail Problem { why: STALE } }
             let on_disk = std.sys.Fs.stat(faces_path(s.data))?.len
             if on_disk != s.db.file_len {
-                fail Problem { why: "photos were scanned since this page was started; close and reopen Face Grouper first" }
+                fail Problem { why: "photos were scanned since this page was started; close and reopen FaceTidy first" }
             }
             let plan = plan_delete(s.db, s.people, b.persons ?? [], b.faces ?? [], b.src ?? "")?
             let targets = plan.targets(b.include_shared ?? false)
@@ -616,7 +616,7 @@ priv fn act(mut s: State, route: u32, b: Body) -> http.Response needs { std.sys.
             if (b.gen ?? std.u64.MAX) != s.db.file_len { fail Problem { why: STALE } }
             let on_disk = std.sys.Fs.stat(faces_path(s.data))?.len
             if on_disk != s.db.file_len {
-                fail Problem { why: "photos were scanned since this page was started; close and reopen Face Grouper first" }
+                fail Problem { why: "photos were scanned since this page was started; close and reopen FaceTidy first" }
             }
             let root = b.root ?? ""
             // The page says how many files it showed you; if that no longer matches, nothing is moved.
