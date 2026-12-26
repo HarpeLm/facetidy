@@ -3,6 +3,11 @@
 <p align="center"><b>Sorts your photos and videos by the people in them.</b><br>
 Free. Open source. Runs on your own PC — nothing is uploaded anywhere. 🔒</p>
 
+<p align="center">
+  <a href="docs/face-grouper-explainer.mp4"><img src="docs/preview.gif" alt="A short animation that shows how Face Grouper works" width="800"></a><br>
+  <sub>▶️ Click the animation to watch the full one-minute explainer.</sub>
+</p>
+
 ---
 
 ## 🤔 What is it?
