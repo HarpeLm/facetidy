@@ -3,10 +3,9 @@
 <p align="center"><b>Sorts your photos and videos by the people in them.</b><br>
 Free. Open source. Runs on your own PC — nothing is uploaded anywhere. 🔒</p>
 
-<p align="center">
-  <a href="docs/face-grouper-explainer.mp4"><img src="docs/preview.gif" alt="A short animation that shows how Face Grouper works" width="800"></a><br>
-  <sub>▶️ Click the animation to watch the full one-minute explainer — with a narrator, music and sound. 🔊</sub>
-</p>
+https://github.com/user-attachments/assets/e8d105d7-b9d5-40dc-ab8a-106e5f4e9dd3
+
+<p align="center"><sub>▶️ Press play for the one-minute explainer, with a narrator, music and sound. 🔊<br>If it does not play, <a href="https://github.com/adb-lab/face-grouper/raw/main/docs/face-grouper-explainer.mp4">download the video</a>.</sub></p>
 
 ## 📸 Take a look
 
