@@ -202,3 +202,4 @@ FaceTidy is free software under the [MIT licence](LICENSE).
 The parts it builds on have their own licences — see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 Made by **ADB Lab** and contributors. 💙
+For the program behind the app, see the [engine command line guide](docs/engine.md).
