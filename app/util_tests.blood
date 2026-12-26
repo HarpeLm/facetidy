@@ -1,0 +1,30 @@
+namespace facegrouper
+
+test "places and folders" {
+    assert in_src("G:\\Phone Backups\\a.jpg", "g:\\phone backups\\")
+    assert in_src("G:\\x.jpg", "")
+    assert !in_src("C:\\x.jpg", "G:\\")
+    assert !in_src("G:", "G:\\")
+    assert top_folder("G:\\People\\Ali\\a.jpg") == "G:\\People"
+    assert top_folder("C:\\Users\\me\\OneDrive\\Pictures\\a.jpg") == "C:\\Users\\me\\OneDrive"
+    assert top_folder("G:\\a.jpg") == "G:"
+    let (dir, name) = split_name("G:\\a b\\c.d.JPG")
+    assert dir == "G:\\a b" && name == "c.d.JPG"
+    assert extension("G:\\a b\\c.d.JPG") == "jpg"
+    assert extension("G:\\a.b\\noext") == ""
+    assert long_path("G:\\a/b.jpg") == "\\\\?\\G:\\a\\b.jpg"
+    assert long_path("\\\\?\\G:\\a") == "\\\\?\\G:\\a"
+}
+
+test "web addresses" {
+    let q = "id=12&src=G%3A%5CPhone%20Backups%5C&name=%E4%BD%A0&bad=%zz&end=%4"
+    assert query_get(q, "src") == .Some("G:\\Phone Backups\\")
+    assert query_u64(q, "id") == .Some(12)
+    assert query_get(q, "name") == .Some("你")
+    assert query_get(q, "bad") == .Some("%zz")
+    assert query_get(q, "end") == .Some("%4")
+    assert query_get(q, "missing") is .None
+    assert query_u64(q, "src") is .None
+    assert query_get("", "id") is .None
+    assert lower("ÀBc Z") == "Àbc z"
+}

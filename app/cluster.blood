@@ -1,0 +1,347 @@
+// Group faces into people without being told who anyone is.
+//
+// 1. Every face is linked to the faces most like it (likeness above a strict threshold).
+// 2. "Chinese whispers": each face repeatedly takes the group most of its links belong to,
+//    until nothing changes. This gives many small, clean groups.
+// 3. Two groups are joined only when ALL their faces, on average, look alike (average linkage).
+//    Joining is repeated, best pair first, and re-measured after every join, so one look-alike
+//    face cannot chain two different people together.
+// 4. Groups that match a person you already named go to that person.
+// 5. Faces still alone join a group only if they resemble its faces on average.
+// People you named, hid or edited by hand are never reshuffled.
+namespace facegrouper
+
+const LINKS: u64 = 48
+const NOBODY: u64 = std.u64.MAX
+
+pub struct GroupStats { faces: u64, free: u64, groups: u64, grouped: u64, ungrouped: u64, joined_named: u64, largest: u64 }
+
+/// How alike two face prints are: 1 is the same face, 0 is unrelated.
+pub fn dot(a: [f32], b: [f32]) -> f32 {
+    let acc = std.simd.f32x8.splat(0.0)
+    let i: u64 = 0
+    while i + 8 <= a.len() {
+        acc = std.simd.f32x8.fma(std.simd.f32x8.load_slice(a, i), std.simd.f32x8.load_slice(b, i), acc)
+        i += 8
+    }
+    let s = std.simd.f32x8.reduce_add(acc)
+    while i < a.len() {
+        s += a[i] * b[i]
+        i += 1
+    }
+    s
+}
+
+/// The face print of one face.
+pub fn Db.print(db: Db, face: u64) -> [f32] from { db } {
+    db.emb[face * EMB_DIM..(face + 1) * EMB_DIM]
+}
+
+/// Sum of the face prints of a set of faces. The average likeness between two sets of faces is
+/// dot(sum_a, sum_b) / (n_a * n_b), so sums are all that is needed to compare groups exactly.
+pub fn sum_of(db: Db, members: [u32]) -> Vec<f32> {
+    let c = Vec.filled<f32>(EMB_DIM, 0.0)
+    for m in members {
+        let e = db.print(m.to_u64())
+        for k in 0..EMB_DIM { c[k] += e[k] }
+    }
+    c
+}
+
+/// The faces of every person, in rising order of face number.
+pub struct Members { slot: Map<u32, u64>, lists: Vec<Vec<u32>> }
+
+pub fn Members.of(assign: [u32]) -> Members {
+    let m = Members { slot: Map.new(), lists: [] }
+    for i in 0..assign.len() {
+        let a = assign[i]
+        if m.slot.lookup(a) is .Some(k) {
+            m.lists[k].push(i.to_u32())
+        } else {
+            m.slot.insert(a, m.lists.len())
+            m.lists.push([i.to_u32()])
+        }
+    }
+    m
+}
+
+pub fn Members.count(m: Members, id: u32) -> u64 {
+    if m.slot.lookup(id) is .Some(k) { m.lists[k].len() } else { 0 }
+}
+
+priv struct Best { v: f32, at: u64 }
+
+priv fn best_of(m: [f32], alive: [bool], n: u64, i: u64) -> Best {
+    let b = Best { v: -1.0, at: NOBODY }
+    for j in 0..n {
+        if alive[j] && j != i && m[i * n + j] > b.v {
+            b = Best { v: m[i * n + j], at: j }
+        }
+    }
+    b
+}
+
+/// Average-linkage joining of groups. Returns, for every input group, the index of the group it ends in.
+priv fn join_groups(mut sums: Vec<Vec<f32>>, mut counts: Vec<f32>, link: f32) -> Vec<u64> {
+    let n = sums.len()
+    let owner: Vec<u64> = []
+    for i in 0..n { owner.push(i) }
+    if n < 2 { return owner }
+    let alive = Vec.filled<bool>(n, true)
+    let m = Vec.filled<f32>(n * n, -1.0)
+    for i in 0..n {
+        for j in (i + 1)..n {
+            let v = dot(sums[i], sums[j]) / (counts[i] * counts[j])
+            m[i * n + j] = v
+            m[j * n + i] = v
+        }
+    }
+    let best: Vec<Best> = []
+    for i in 0..n { best.push(best_of(m, alive, n, i)) }
+    while true {
+        let top = Best { v: -1.0, at: NOBODY }
+        for i in 0..n {
+            if alive[i] && best[i].v > top.v { top = Best { v: best[i].v, at: i } }
+        }
+        if top.at == NOBODY || top.v < link { break }
+        let i = top.at
+        let j = best[i].at
+        // j joins i
+        for k in 0..EMB_DIM { sums[i][k] += sums[j][k] }
+        counts[i] += counts[j]
+        alive[j] = false
+        for o in 0..n {
+            if owner[o] == j { owner[o] = i }
+        }
+        for k in 0..n {
+            if alive[k] && k != i {
+                let v = dot(sums[i], sums[k]) / (counts[i] * counts[k])
+                m[i * n + k] = v
+                m[k * n + i] = v
+            }
+        }
+        for k in 0..n {
+            if !alive[k] { continue }
+            if k == i || best[k].at == i || best[k].at == j {
+                best[k] = best_of(m, alive, n, k)
+            } else if m[k * n + i] > best[k].v {
+                best[k] = Best { v: m[k * n + i], at: i }
+            }
+        }
+    }
+    owner
+}
+
+@derive(Copy)
+priv struct Link { to: u32, s: f32 }
+
+/// The faces most like one face, strongest first. `to` counts within `free`.
+priv fn neighbours(db: Db, free: [u32], i: u32, thr: f32) -> Vec<Link> {
+    let ei = db.print(i.to_u64())
+    let v: Vec<Link> = []
+    for jj in 0..free.len() {
+        let j = free[jj]
+        if j == i { continue }
+        let s = dot(ei, db.print(j.to_u64()))
+        if s >= thr { v.push(Link { to: jj.to_u32(), s }) }
+    }
+    v.sort_by { a, b => desc(a.s, b.s) }
+    if v.len() > LINKS { v.truncate(LINKS) }
+    v
+}
+
+priv struct Home { id: u32, sum: Vec<f32>, n: f32 }
+
+/// The group a lone face resembles most on average, or 0.
+priv fn home_of(db: Db, homes: [Home], f: u32, attach: f32) -> u32 {
+    let e = db.print(f.to_u64())
+    let best = attach
+    let id: u32 = 0
+    for h in homes {
+        let v = dot(e, h.sum) / h.n
+        if v >= best {
+            best = v
+            id = h.id
+        }
+    }
+    id
+}
+
+priv fn bigger_first(a: Vec<u32>, b: Vec<u32>) -> std.Ordering {
+    if a.len() != b.len() { b.len().cmp(a.len()) } else { a[0].cmp(b[0]) }
+}
+
+pub fn regroup(db: Db, mut people: People, thr: f32, link: f32) -> GroupStats needs { std.tasks.Tasks } {
+    let n = db.faces.len()
+    while people.assign.len() < n { people.assign.push(0) }
+    people.threshold = thr
+    let attach = link + 0.05
+
+    // People that stay exactly as they are.
+    let fixed: Set<u32> = Set.new()
+    for id in people.sorted_ids() {
+        if people.persons.get_view(id) is .Some(p) {
+            if !p.name.trim().is_empty() || p.hidden || p.locked { let _ = fixed.insert(id) }
+        }
+    }
+    let free: Vec<u32> = []
+    for i in 0..n {
+        if !fixed.contains(people.assign[i]) { free.push(i.to_u32()) }
+    }
+    people.persons.retain { id, _p => fixed.contains(id) }
+    for i in free { people.assign[i.to_u64()] = 0 }
+    let m = free.len()
+
+    // 1. links to the most similar faces
+    let nbrs: Vec<Vec<Link>> = std.tasks.par_map(free, { i => neighbours(db, free, i, thr) })
+    let adj: Vec<Vec<Link>> = Vec.with_capacity(m)
+    for _u in 0..m { adj.push([]) }
+    for u in 0..m {
+        for l in nbrs[u] {
+            adj[u].push(l)
+            adj[l.to.to_u64()].push(Link { to: u.to_u32(), s: l.s })
+        }
+    }
+
+    // 2. Chinese whispers
+    let label: Vec<u32> = []
+    let order: Vec<u32> = []
+    for u in 0..m {
+        label.push(u.to_u32())
+        order.push(u.to_u32())
+    }
+    let rng: u64 = 0x9E3779B97F4A7C15
+    let tally_l: Vec<u32> = []
+    let tally_w: Vec<f32> = []
+    for _round in 0..40 {
+        let i = m
+        while i > 1 {
+            i -= 1
+            rng = rng ^ (rng << 13)
+            rng = rng ^ (rng >> 7)
+            rng = rng ^ (rng << 17)
+            order.swap(i, rng % (i + 1))
+        }
+        let changed: u64 = 0
+        for u32u in order {
+            let u = u32u.to_u64()
+            if adj[u].is_empty() { continue }
+            tally_l.clear()
+            tally_w.clear()
+            for l in adj[u] {
+                let lab = label[l.to.to_u64()]
+                let at = tally_l.find_index({ x => x == lab }) ?? NOBODY
+                if at == NOBODY {
+                    tally_l.push(lab)
+                    tally_w.push(l.s)
+                } else {
+                    tally_w[at] += l.s
+                }
+            }
+            let best = label[u]
+            let best_w: f32 = -1.0
+            for k in 0..tally_l.len() {
+                if tally_w[k] > best_w || (tally_w[k] == best_w && tally_l[k] < best) {
+                    best = tally_l[k]
+                    best_w = tally_w[k]
+                }
+            }
+            if best != label[u] {
+                label[u] = best
+                changed += 1
+            }
+        }
+        if changed == 0 { break }
+    }
+    // faces with the same label form a group
+    let by_label: Vec<(u32, u32)> = []
+    for u in 0..m { by_label.push((label[u], free[u])) }
+    by_label.sort_by { a, b => if a.0 != b.0 { a.0.cmp(b.0) } else { a.1.cmp(b.1) } }
+    let groups: Vec<Vec<u32>> = []
+    let singles: Vec<u32> = []
+    let at: u64 = 0
+    while at < m {
+        let end = at
+        let g: Vec<u32> = []
+        while end < m && by_label[end].0 == by_label[at].0 {
+            g.push(by_label[end].1)
+            end += 1
+        }
+        if g.len() >= 2 { groups.push(move g) } else { singles.push(g[0]) }
+        at = end
+    }
+    groups.sort_by { a, b => bigger_first(a, b) }
+
+    // 3. join groups by average likeness between all their faces
+    let sums: Vec<Vec<f32>> = []
+    let counts: Vec<f32> = []
+    for g in groups {
+        sums.push(sum_of(db, g))
+        counts.push(g.len().to_f32())
+    }
+    let owner = join_groups(mut sums, mut counts, link)
+    let merged: Vec<Vec<u32>> = Vec.with_capacity(groups.len())
+    for _g in 0..groups.len() { merged.push([]) }
+    for gi in 0..groups.len() {
+        for f in groups[gi] { merged[owner[gi]].push(f) }
+    }
+    let joined: Vec<Vec<u32>> = []
+    for g in move merged {
+        if !g.is_empty() { joined.push(move g) }
+    }
+    joined.sort_by { a, b => bigger_first(a, b) }
+
+    // 4. groups that match somebody you already named go to that person
+    let fixed_members = Members.of(people.assign)
+    let named: Vec<Home> = []
+    let homes: Vec<Home> = []
+    for id in people.sorted_ids() {
+        if id == 0 { continue }
+        if people.persons.get_view(id) is .Some(p) {
+            if p.name.trim().is_empty() || p.hidden { continue }
+            if fixed_members.slot.lookup(id) is .Some(k) {
+                let s = sum_of(db, fixed_members.lists[k])
+                let cnt = fixed_members.lists[k].len().to_f32()
+                homes.push(Home { id, sum: s.clone(), n: cnt })
+                named.push(Home { id, sum: move s, n: cnt })
+            }
+        }
+    }
+    let stats = GroupStats { faces: n, free: m, groups: 0, grouped: 0, ungrouped: 0, joined_named: 0, largest: 0 }
+    for g in joined {
+        let s = sum_of(db, g)
+        let cnt = g.len().to_f32()
+        let target: u32 = 0
+        let best = link
+        for h in named {
+            let v = dot(s, h.sum) / (cnt * h.n)
+            if v >= best {
+                best = v
+                target = h.id
+            }
+        }
+        if target == 0 {
+            target = people.new_person("")
+            stats.groups += 1
+            homes.push(Home { id: target, sum: move s, n: cnt })
+        } else {
+            stats.joined_named += g.len()
+        }
+        stats.grouped += g.len()
+        stats.largest = std.num.max(stats.largest, g.len())
+        for f in g { people.assign[f.to_u64()] = target }
+    }
+
+    // 5. faces still alone join a group they resemble on average
+    let placed: Vec<u32> = std.tasks.par_map(singles, { f => home_of(db, homes, f, attach) })
+    for k in 0..singles.len() {
+        if placed[k] != 0 {
+            people.assign[singles[k].to_u64()] = placed[k]
+            stats.grouped += 1
+        }
+    }
+    for a in people.assign {
+        if a == 0 { stats.ungrouped += 1 }
+    }
+    stats
+}

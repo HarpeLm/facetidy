@@ -1,0 +1,422 @@
+// Sort photo and video files into one folder per person you named.
+//
+//   <root>\<Name>\      files that show exactly one person you named
+//   <root>\_Together\   files that show two or more of them
+//
+// Files are moved, never copied and never overwritten, and only within the drive of <root>.
+// Files without a named face stay where they are. Every move is written to a list in the
+// data folder, so `unarrange <list>` can put every file back where it was.
+namespace facegrouper
+
+const TOGETHER: str = "_Together"
+
+pub fn say(line: str) needs { std.sys.Stdio } {
+    let _ = try std.sys.Stdio.write_out("$line\n")
+}
+
+/// A person's name as a folder name Windows accepts.
+pub fn folder_name(name: str) -> str {
+    let trimmed = name.trim()
+    let src: [u8] = trimmed
+    let out = std.bytes.Bytes.with_capacity(src.len())
+    for c in src {
+        let bad = c < 32 || c == 127 || c == '<' || c == '>' || c == ':' || c == '"' || c == '/' || c == '\\' || c == '|' || c == '?' || c == '*'
+        out.push_byte(if bad { '_' } else { c })
+    }
+    let b = out.view_of()
+    let end = b.len()
+    while end > 0 && (b[end - 1] == '.' || b[end - 1] == ' ') { end -= 1 }
+    let s = std.text.from_utf8_lossy(b[0..end])
+    let dot = std.bytes.find_byte(b, 0, end, '.')
+    let stem = lower(std.text.from_utf8_lossy(b[0..dot]))
+    let sb: [u8] = stem
+    let reserved = stem == "con" || stem == "prn" || stem == "aux" || stem == "nul" || (sb.len() == 4 && (stem.starts_with("com") || stem.starts_with("lpt")) && sb[3] >= '0' && sb[3] <= '9')
+    if s.is_empty() || reserved || lower(s) == lower(TOGETHER) { "_$s" } else { s }
+}
+
+/// The file name to use in a folder where the names in `taken` (small letters) are in use.
+pub fn free_name(file: str, taken: Set<str>) -> str {
+    if !taken.contains(lower(file)) { return file.clone() }
+    let b: [u8] = file
+    let cut = b.len()
+    for i in 1..b.len() {
+        if b[i] == '.' { cut = i }
+    }
+    let stem = std.text.from_utf8_lossy(b[0..cut])
+    let ext = std.text.from_utf8_lossy(b[cut..b.len()])
+    let n: u64 = 2
+    while true {
+        let c = "$stem ($n)$ext"
+        if !taken.contains(lower(c)) { return c }
+        n += 1
+    }
+    file.clone()
+}
+
+priv fn names_in(dir: str) -> Set<str> needs { std.sys.Fs } {
+    let out: Set<str> = Set.new()
+    let got = try std.sys.Fs.list(long_path(dir))
+    if got is .Ok(entries) {
+        for e in entries { let _ = out.insert(lower(e.name)) }
+    }
+    out
+}
+
+pub fn port_open(port: u16) -> bool needs { std.sys.Net } {
+    try {
+        let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .Some(std.os.Timespec { sec: 0, nsec: 400000000 }))?
+        std.sys.Net.close_quiet(move fd)
+        true
+    } catch {
+        _ => false
+    }
+}
+
+/// Moving files while the People page is open would leave it showing the old places.
+priv fn must_be_closed(port: u16) needs { std.sys.Net } fails { Problem } {
+    if port != 0 && port_open(port) { fail Problem { why: "Face Grouper is open (port $port). Close it first, then run this again." } }
+}
+
+priv fn clean_root(root: str) -> str fails { Problem } {
+    let r = root.replace("/", "\\")
+    while r.ends_with("\\") { r = std.text.strip_suffix(r, "\\") ?? "" }
+    let b: [u8] = r
+    let letter = b.len() >= 4 && ((b[0] >= 'a' && b[0] <= 'z') || (b[0] >= 'A' && b[0] <= 'Z'))
+    if !letter || b[1] != ':' || b[2] != '\\' { fail Problem { why: "give the folder with its drive, for example G:\\People" } }
+    r
+}
+
+priv fn is_file(path: str) -> bool needs { std.sys.Fs } {
+    let got = try std.sys.Fs.stat(long_path(path))
+    if got is .Ok(st) { st.kind is .File } else { false }
+}
+
+priv fn here(path: str) -> bool needs { std.sys.Fs } {
+    (try std.sys.Fs.stat(long_path(path))).is_ok()
+}
+
+priv fn pad_left(n: u64, width: u64) -> str {
+    let s = "$n"
+    let out = ""
+    let k = s.len()
+    while k < width {
+        out.push(" ")
+        k += 1
+    }
+    out.push(s)
+    out
+}
+
+priv struct Move { old: str, place: str }
+
+/// Write the list line by line while moving, so a crash half way still leaves a list to undo with.
+priv fn move_all(todo: [Move], list_path: str, mut moved: Map<str, str>, mut failed: Vec<Failed>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(list_path, std.sys.OpenHow.CreateNew)?
+    defer std.sys.Fs.close_quiet(move fd)
+    for i in 0..todo.len() {
+        let old = todo[i].old
+        let place = todo[i].place
+        let dir = split_name(place).0
+        let made = try std.sys.Fs.make_dir_all(long_path(dir))
+        if made is .Err(e) {
+            failed.push(Failed { path: old.clone(), why: "its folder could not be made: ${io_text(e.kind)}" })
+            continue
+        }
+        if here(place) {
+            failed.push(Failed { path: old.clone(), why: "a file with that name is already there" })
+            continue
+        }
+        let done = try std.sys.Fs.rename(long_path(old), long_path(place))
+        if done is .Err(e) {
+            failed.push(Failed { path: old.clone(), why: io_text(e.kind) })
+            continue
+        }
+        std.sys.Fs.write_all(fd, "$old\t$place\n")?
+        moved.insert(old.clone(), place.clone())
+        if i % 200 == 199 { let _ = try std.sys.Fs.sync(fd, std.os.SyncMode.Stable) }
+    }
+    std.sys.Fs.sync(fd, std.os.SyncMode.Stable)?
+}
+
+/// In a video a person counts only when seen in at least this many of the frames looked at (one every 2 seconds).
+pub const VIDEO_MIN_FRAMES: u32 = 3
+
+/// What to sort: everything, or only the videos (photos stay where they are).
+pub enum Which { All, VideosOnly }
+
+pub struct Arranged { to_move: u64, folders: u64, in_place: u64, missing: u64, elsewhere: u64, photos_left: u64, videos: u64, moved: u64, failed: u64, list: str, rows: Vec<FolderCount>, why_failed: Vec<Failed> }
+
+pub fn arrange(data: str, root_in: str, dry: bool, port: u16, which: Which) -> Arranged needs { std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Stdio } fails { std.sys.IoError, std.json.Bad, Problem } {
+    let root = clean_root(root_in)?
+    let rb: [u8] = root
+    let drive = std.text.from_utf8_lossy(rb[0..3])
+    let db = load_db(data)?
+    let people = People.load(data, db.faces.len())?
+
+    // the folder of every named person
+    let folder: Map<u32, str> = Map.new()
+    for id in people.sorted_ids() {
+        if people.persons.get_view(id) is .Some(p) {
+            if !p.name.trim().is_empty() { folder.insert(id, folder_name(p.name)) }
+        }
+    }
+    // the folders each file belongs to (two people with the same name share one)
+    let who: Vec<Vec<str>> = Vec.with_capacity(db.photos.len())
+    for _p in 0..db.photos.len() { who.push([]) }
+    for i in 0..db.faces.len() {
+        if folder.lookup(people.assign[i]) is .Some(name) {
+            let photo = db.faces[i].photo.to_u64()
+            if db.photos[photo].video && db.faces[i].frames < VIDEO_MIN_FRAMES { continue }
+            let want = lower(name)
+            if !who[photo].any({ n => lower(n) == want }) { who[photo].push(name) }
+        }
+    }
+
+    let todo: Vec<Move> = []
+    let taken_slot: Map<str, u64> = Map.new()
+    let taken: Vec<Set<str>> = []
+    let per_folder: Map<str, u64> = Map.new()
+    let seen_old: Set<str> = Set.new()
+    let out = Arranged { to_move: 0, folders: 0, in_place: 0, missing: 0, elsewhere: 0, photos_left: 0, videos: 0, moved: 0, failed: 0, list: "", rows: [], why_failed: [] }
+    for i in 0..db.photos.len() {
+        let path = db.photos[i].path
+        if who[i].is_empty() || !seen_old.insert(path.clone()) { continue }
+        if !in_src(path, drive) {
+            out.elsewhere += 1
+            continue
+        }
+        let name = if who[i].len() == 1 { who[i][0].clone() } else { TOGETHER }
+        let dir = "$root\\$name"
+        let (cur_dir, file) = split_name(path)
+        if cur_dir.is_empty() { continue }
+        if lower(cur_dir) == lower(dir) {
+            out.in_place += 1
+            continue
+        }
+        if !is_file(path) {
+            out.missing += 1
+            continue
+        }
+        if !db.photos[i].video && which is .VideosOnly {
+            out.photos_left += 1
+            continue
+        }
+        if db.photos[i].video { out.videos += 1 }
+        let key = lower(dir)
+        let slot = taken_slot.lookup(key) ?? taken.len()
+        if slot == taken.len() {
+            taken_slot.insert(key, slot)
+            taken.push(names_in(dir))
+        }
+        let new_name = free_name(file, taken[slot])
+        let _ = taken[slot].insert(lower(new_name))
+        todo.push(Move { old: path.clone(), place: "$dir\\$new_name" })
+        let had = per_folder.lookup(name) ?? 0
+        per_folder.insert(name, had + 1)
+    }
+
+    let rows = per_folder.into_entries()
+    rows.sort_by { a, b => if a.1 != b.1 { b.1.cmp(a.1) } else { std.text.cmp(a.0, b.0) } }
+    for r in rows {
+        say("${pad_left(r.1, 7)}  $root\\${r.0}")
+        out.rows.push(FolderCount { name: r.0.clone(), count: r.1 })
+    }
+    out.to_move = todo.len()
+    out.folders = rows.len()
+    say("${todo.len()} files to move into ${rows.len()} folders under $root (${out.videos} of them videos)")
+    if which is .VideosOnly { say("photos that could also be sorted but are left alone this time: ${out.photos_left}") }
+    say("already in the right folder: ${out.in_place}   file not found (left alone): ${out.missing}   on another drive (left alone): ${out.elsewhere}")
+    if dry {
+        say("This was only a count. Nothing was moved.")
+        return out
+    }
+    if todo.is_empty() { return out }
+    must_be_closed(port)?
+
+    let stamp_src: [u8] = now_text()
+    let stamp = std.bytes.Bytes.new()
+    for c in stamp_src { stamp.push_byte(if c >= '0' && c <= '9' { c } else { '-' }) }
+    let list_path = std.path.join(data, "moved-${std.text.from_utf8_lossy(stamp.view_of())}.tsv")
+    let moved: Map<str, str> = Map.new()
+    let failed: Vec<Failed> = []
+    move_all(todo, list_path, mut moved, mut failed)?
+
+    out.moved = moved.len()
+    out.failed = failed.len()
+    out.list = list_path.clone()
+    say("moved: ${moved.len()}   could not be moved (left where they were): ${failed.len()}")
+    for i in 0..failed.len() {
+        if i < 20 {
+            say("  ${failed[i].path}: ${failed[i].why}")
+            out.why_failed.push(Failed { path: failed[i].path.clone(), why: failed[i].why.clone() })
+        }
+    }
+    say("list of moves: $list_path")
+    let changed = try {
+        rename_paths(data, moved)?
+    } catch {
+        _ => fail Problem { why: "the files were moved, but their new places could not be saved; run: facegrouper relink \"$list_path\"" }
+    }
+    say("new places saved for $changed files")
+    say("to put every file back: facegrouper unarrange \"$list_path\"")
+    out
+}
+
+priv fn read_list(list: str) -> Vec<Move> needs { std.sys.Fs } fails { Problem } {
+    let text = try {
+        std.sys.Fs.read_text(list)?
+    } catch {
+        _ => fail Problem { why: "cannot read $list" }
+    }
+    let out: Vec<Move> = []
+    for line in text.lines() {
+        let parts = line.split("\t")
+        if parts.len() == 2 { out.push(Move { old: parts[0].clone(), place: parts[1].clone() }) }
+    }
+    out
+}
+
+/// Save the new places from a list of moves, for when `arrange` was cut short after moving.
+pub fn relink(data: str, list: str, port: u16) -> u64 needs { std.sys.Fs, std.sys.Net, std.sys.Stdio } fails { std.sys.IoError, Problem } {
+    must_be_closed(port)?
+    let moved: Map<str, str> = Map.new()
+    for m in read_list(list)? {
+        if here(m.place) && !here(m.old) { moved.insert(m.old.clone(), m.place.clone()) }
+    }
+    let changed = rename_paths(data, moved)?
+    say("new places saved for $changed files")
+    changed
+}
+
+pub struct PutBack { back: u64, not_there: u64, blocked: u64 }
+
+/// Put every file of a list of moves back where it was.
+pub fn unarrange(data: str, list: str, port: u16) -> PutBack needs { std.sys.Fs, std.sys.Net, std.sys.Stdio } fails { std.sys.IoError, Problem } {
+    must_be_closed(port)?
+    let pairs = read_list(list)?
+    let back: Map<str, str> = Map.new()
+    let dirs: Set<str> = Set.new()
+    let out = PutBack { back: 0, not_there: 0, blocked: 0 }
+    let i = pairs.len()
+    while i > 0 {
+        i -= 1
+        let old = pairs[i].old
+        let place = pairs[i].place
+        if !here(place) {
+            out.not_there += 1
+            continue
+        }
+        if here(old) {
+            out.blocked += 1
+            continue
+        }
+        let _ = try std.sys.Fs.make_dir_all(long_path(split_name(old).0))
+        let done = try std.sys.Fs.rename(long_path(place), long_path(old))
+        if done.is_ok() {
+            back.insert(place.clone(), old.clone())
+            let (sorted_dir, _name) = split_name(place)
+            let _ = dirs.insert(move sorted_dir)
+        } else {
+            out.blocked += 1
+        }
+    }
+    out.back = back.len()
+    say("put back: ${out.back}   no longer in the sorted folder: ${out.not_there}   could not be put back: ${out.blocked}")
+    let changed = rename_paths(data, back)?
+    say("old places saved for $changed files")
+    // Folders that are empty now are taken away again; a folder with something in it is never removed.
+    let parents: Set<str> = Set.new()
+    for d in dirs.items_view() {
+        if remove_if_empty(d) {
+            let (up, _name) = split_name(d)
+            let _ = parents.insert(move up)
+        }
+    }
+    for p in parents.items_view() { let _ = remove_if_empty(p) }
+    out
+}
+
+/// Remove a folder only when nothing is in it.
+pub fn remove_if_empty(dir: str) -> bool needs { std.sys.Fs } {
+    let listed = try std.sys.Fs.list(long_path(dir))
+    if listed is .Ok(entries) {
+        if entries.len() == 0 { return (try std.sys.Fs.remove(long_path(dir))).is_ok() }
+    }
+    false
+}
+
+/// The newest list of moves in the data folder, or "" when nothing was sorted yet.
+/// (The names carry the date and time, so the last name in order is the newest.)
+pub fn last_list(data: str) -> str needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    let listed = try std.sys.Fs.list(data)
+    if listed is .Ok(entries) {
+        for e in entries {
+            if e.name.starts_with("moved-") && e.name.ends_with(".tsv") { names.push(e.name.clone()) }
+        }
+    }
+    names.sort_by { a, b => std.text.cmp(a, b) }
+    if names.is_empty() { "" } else { names[names.len() - 1].clone() }
+}
+
+/// How many files of a list of moves are still in their sorted place.
+pub fn still_sorted(list: str) -> u64 needs { std.sys.Fs } fails { Problem } {
+    let n: u64 = 0
+    for m in read_list(list)? {
+        if here(m.place) && !here(m.old) { n += 1 }
+    }
+    n
+}
+
+/// The folders the files of a list were moved out of.
+priv fn old_folders(list: str) -> Vec<str> needs { std.sys.Fs } fails { Problem } {
+    let seen: Set<str> = Set.new()
+    let out: Vec<str> = []
+    for m in read_list(list)? {
+        let (dir, _name) = split_name(m.old)
+        if seen.insert(lower(dir)) { out.push(dir) }
+    }
+    out
+}
+
+/// True for a folder on a drive ("G:\\x"), false for the drive itself ("G:" or "G:\\").
+priv fn is_below_drive(dir: str) -> bool {
+    let b: [u8] = dir
+    b.len() > 3 && b[1] == ':'
+}
+
+priv fn is_empty_folder(dir: str) -> bool needs { std.sys.Fs } {
+    let listed = try std.sys.Fs.list(long_path(dir))
+    if listed is .Ok(entries) { entries.len() == 0 } else { false }
+}
+
+/// The folders a sort left with nothing in them.
+pub fn emptied(list: str) -> Vec<str> needs { std.sys.Fs } fails { Problem } {
+    let out: Vec<str> = []
+    for d in old_folders(list)? {
+        if is_empty_folder(d) { out.push(d.clone()) }
+    }
+    out
+}
+
+/// Remove the folders a sort left empty, and a folder above them when that leaves it empty too.
+/// A folder with anything in it stays, and a drive itself is never touched. What was removed is written down.
+pub fn remove_emptied(data: str, list: str) -> Vec<str> needs { std.sys.Fs, std.sys.Clock } fails { Problem, std.sys.IoError } {
+    let removed: Vec<str> = []
+    for d in old_folders(list)? {
+        let cur = d.clone()
+        while is_below_drive(cur) && remove_if_empty(cur) {
+            removed.push(cur.clone())
+            cur = split_name(cur).0
+        }
+    }
+    if removed.len() > 0 {
+        let stamp_src: [u8] = now_text()
+        let stamp = std.bytes.Bytes.new()
+        for c in stamp_src { stamp.push_byte(if c >= '0' && c <= '9' { c } else { '-' }) }
+        let text = ""
+        for r in removed { text.push("$r\n") }
+        std.sys.Fs.write(std.path.join(data, "removed-empty-folders-${std.text.from_utf8_lossy(stamp.view_of())}.txt"), std.bytes.of_str(text))?
+    }
+    removed
+}

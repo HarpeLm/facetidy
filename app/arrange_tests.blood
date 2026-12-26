@@ -1,0 +1,165 @@
+namespace facegrouper
+
+test "folder names Windows accepts" {
+    assert folder_name("  Ali  ") == "Ali"
+    assert folder_name("A/B:C") == "A_B_C"
+    assert folder_name("Dr. ") == "Dr"
+    assert folder_name("con") == "_con"
+    assert folder_name("COM1.x") == "_COM1.x"
+    assert folder_name("...") == "_"
+    assert folder_name("_together") == "__together"
+    assert folder_name("Siti é") == "Siti é"
+}
+
+test "a taken file name gets a number" {
+    let taken: Set<str> = Set.new()
+    assert free_name("a.jpg", taken) == "a.jpg"
+    let _ = taken.insert("a.jpg")
+    assert free_name("A.JPG", taken) == "A (2).JPG"
+    let _ = taken.insert("a (2).jpg")
+    assert free_name("a.jpg", taken) == "a (3).jpg"
+    let _ = taken.insert("noext")
+    assert free_name("noext", taken) == "noext (2)"
+    let _ = taken.insert(".hidden")
+    assert free_name(".hidden", taken) == ".hidden (2)"
+}
+
+test "an empty folder is removed, a folder with a file is not" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("fg")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        std.sys.Fs.make_dir_all("$root\\empty")?
+        std.sys.Fs.make_dir_all("$root\\full")?
+        std.sys.Fs.write("$root\\full\\x.txt", std.bytes.of_str("x"))?
+        assert remove_if_empty("$root\\empty")
+        assert !remove_if_empty("$root\\full")
+        assert !std.sys.Fs.exists("$root\\empty")? && std.sys.Fs.exists("$root\\full\\x.txt")?
+    }
+}
+
+test "files are sorted into folders by person and can be put back" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("fg")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let data = pretend_library(root)?
+        // name the second person too, so photo 1 shows two named people
+        let people = People.load(data, 6)?
+        people.persons.insert(2, Person { name: "Siti", hidden: false, locked: true })
+        people.save(data)?
+        let names_before = std.sys.Fs.read_text(people_path(data))?
+        let sorted = "$root\\People"
+        // a file with the same name is already in Ali's folder: it must not be overwritten
+        std.sys.Fs.make_dir_all("$sorted\\Ali")?
+        std.sys.Fs.write("$sorted\\Ali\\p0.jpg", std.bytes.of_str("somebody else's file"))?
+
+        let count = arrange(data, sorted, true, 0, Which.All)?
+        assert count.to_move == 3 && count.folders == 3 && count.missing == 1 && count.moved == 0
+        assert std.sys.Fs.exists("$root\\lib\\p0.jpg")?
+
+        let done = arrange(data, sorted, false, 0, Which.All)?
+        assert done.moved == 3 && done.failed == 0 && done.missing == 1
+        assert std.sys.Fs.read_text("$sorted\\Ali\\p0.jpg")? == "somebody else's file"
+        assert std.sys.Fs.read_text("$sorted\\Ali\\p0 (2).jpg")? == "photo number 0"
+        assert std.sys.Fs.read_text("$sorted\\_Together\\p1.jpg")? == "photo number 1"
+        assert std.sys.Fs.read_text("$sorted\\Siti\\p2.jpg")? == "photo number 2"
+        assert !std.sys.Fs.exists("$root\\lib\\p0.jpg")? && !std.sys.Fs.exists("$root\\lib\\p1.jpg")?
+        // files without a named face stay
+        assert std.sys.Fs.exists("$root\\lib\\Trip é\\p3.jpg")? && std.sys.Fs.exists("$root\\lib\\Trip é\\p4.jpg")?
+        assert std.sys.Fs.read_text(people_path(data))? == names_before
+        let db = load_db(data)?
+        assert db.photos[0].path == "$sorted\\Ali\\p0 (2).jpg" && db.photos[1].path == "$sorted\\_Together\\p1.jpg"
+        assert db.photos[3].path == "$root\\lib\\Trip é\\p3.jpg" && db.faces.len() == 6
+        let list = std.sys.Fs.read_text(done.list)?
+        assert list.lines().len() == 3
+
+        // a second run moves nothing
+        let again = arrange(data, sorted, false, 0, Which.All)?
+        assert again.to_move == 0 && again.in_place == 3
+
+        // undo
+        let back = unarrange(data, done.list, 0)?
+        assert back.back == 3 && back.blocked == 0 && back.not_there == 0
+        assert std.sys.Fs.read_text("$root\\lib\\p0.jpg")? == "photo number 0"
+        assert std.sys.Fs.read_text("$root\\lib\\Trip é\\p2.jpg")? == "photo number 2"
+        assert std.sys.Fs.read_text("$sorted\\Ali\\p0.jpg")? == "somebody else's file"
+        assert !std.sys.Fs.exists("$sorted\\Siti")? && !std.sys.Fs.exists("$sorted\\_Together")?
+        assert load_db(data)?.photos[0].path == "$root\\lib\\p0.jpg"
+    }
+}
+
+test "sorting is refused while the page is open, and a wrong folder is refused" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("fg")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let data = pretend_library(t.path())?
+        assert (try { arrange(data, "People", true, 0, Which.All)? } catch { _ => Arranged { to_move: 99, folders: 0, in_place: 0, missing: 0, elsewhere: 0, photos_left: 0, videos: 0, moved: 0, failed: 0, list: "", rows: [], why_failed: [] } }).to_move == 99
+    }
+}
+
+/// One photo and four videos. Faces: (file, person, frames seen)
+/// a.jpg: Ali      long.mp4: Ali 5      glimpse.mp4: Ali 2      both.mp4: Ali 4 + Siti 3      mostly.mp4: Ali 6 + Siti 1
+priv fn video_face(k: u64, frames: u32) -> str {
+    "{\"b\":[1.0,2.0,60.0,80.0],\"sc\":0.9,\"e\":[${print_text(k)}],\"t\":[${k * 4},4],\"n\":$frames,\"ts\":4.0}"
+}
+
+priv fn video_library(root: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let data = "$root\\data"
+    let lib = "$root\\lib"
+    std.sys.Fs.make_dir_all(lib)?
+    std.sys.Fs.make_dir_all(data)?
+    let files = ["a.jpg", "long.mp4", "glimpse.mp4", "both.mp4", "mostly.mp4"]
+    let faces = [
+        "{\"b\":[1.0,2.0,60.0,80.0],\"sc\":0.9,\"e\":[${print_text(0)}],\"t\":[0,4]}",
+        video_face(1, 5), video_face(2, 2), "${video_face(3, 4)},${video_face(4, 3)}", "${video_face(5, 6)},${video_face(6, 1)}",
+    ]
+    let lines = ""
+    for i in 0..files.len() {
+        let path = "$lib\\${files[i]}"
+        std.sys.Fs.write(path, std.bytes.of_str("file number $i"))?
+        let video = if i == 0 { "" } else { ",\"v\":{\"d\":20.0,\"fr\":10}" }
+        lines.push("{\"p\":\"${json_path(path)}\",\"m\":1700000000,\"s\":13,\"w\":800,\"h\":600,\"f\":[${faces[i]}]$video}\n")
+    }
+    std.sys.Fs.write(faces_path(data), std.bytes.of_str(lines))?
+    std.sys.Fs.write(thumbs_path(data), std.bytes.of_str("T0..T1..T2..T3..T4..T5..T6.."))?
+    let people = r#"{"next_id":3,"persons":{"1":{"name":"Ali","hidden":false,"locked":true},"2":{"name":"Siti","hidden":false,"locked":true}},"assign":[1,1,1,1,2,1,2],"threshold":0.6,"rejected":[]}"#
+    std.sys.Fs.write(people_path(data), std.bytes.of_str(people))?
+    data
+}
+
+test "videos are sorted by the people seen in several frames, and can be sorted without the photos" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("fg")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = t.path()
+        let data = video_library(root)?
+        let db = load_db(data)?
+        assert db.photos.len() == 5 && db.faces.len() == 7 && db.photos[1].video && !db.photos[0].video && db.faces[2].frames == 2
+        let sorted = "$root\\People"
+
+        let count = arrange(data, sorted, true, 0, Which.VideosOnly)?
+        assert count.to_move == 3 && count.videos == 3 && count.photos_left == 1 && count.folders == 2
+        let all = arrange(data, sorted, true, 0, Which.All)?
+        assert all.to_move == 4 && all.videos == 3 && all.photos_left == 0
+
+        let done = arrange(data, sorted, false, 0, Which.VideosOnly)?
+        assert done.moved == 3 && done.failed == 0
+        // the photo and the video with only a glimpse stay where they were
+        assert std.sys.Fs.exists("$root\\lib\\a.jpg")? && std.sys.Fs.exists("$root\\lib\\glimpse.mp4")?
+        assert std.sys.Fs.exists("$sorted\\Ali\\long.mp4")? && !std.sys.Fs.exists("$root\\lib\\long.mp4")?
+        // two people each seen in several frames: the shared folder
+        assert std.sys.Fs.exists("$sorted\\_Together\\both.mp4")?
+        // the second person was seen in one frame only, so the video is Ali's alone
+        assert std.sys.Fs.exists("$sorted\\Ali\\mostly.mp4")?
+        // the index follows the files and keeps the video details
+        let after = load_db(data)?
+        assert after.photos[1].path == "$sorted\\Ali\\long.mp4" && after.photos[1].video && after.faces[1].frames == 5
+        assert after.photos[2].path == "$root\\lib\\glimpse.mp4"
+
+        let back = unarrange(data, done.list, 0)?
+        assert std.sys.Fs.exists("$root\\lib\\long.mp4")? && std.sys.Fs.exists("$root\\lib\\both.mp4")? && std.sys.Fs.exists("$root\\lib\\mostly.mp4")?
+        assert !std.sys.Fs.exists("$sorted\\Ali")?
+        let _ = back
+    }
+}

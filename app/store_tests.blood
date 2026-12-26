@@ -1,0 +1,47 @@
+namespace facegrouper
+
+priv fn sample_line(path: str, extra: str) -> str {
+    let e = "0.5"
+    for _i in 1..128 { e.push(",0.25") }
+    "{\"p\":\"$path\",\"m\":1700000000,\"s\":12345,\"w\":800,\"h\":600,\"f\":[{\"b\":[1.5,2.25,30.0,40.0],\"sc\":0.91,\"e\":[$e],\"t\":[100,200]$extra}]}"
+}
+
+test "photo lines, a video line, an error line and a broken line are read" {
+    let text = sample_line("G:\\\\a\\\\b.jpg", "")
+    text.push("\n")
+    text.push(sample_line("G:\\\\v.mp4", ",\"n\":7,\"ts\":12.5"))
+    text.push("\n{\"p\":\"x\",\"m\":1,\"s\":1,\"w\":0,\"h\":0,\"f\":[],\"err\":\"cannot read\"}\n{\"p\":\"cut short\n")
+    let db = parse(text)
+    assert db.photos.len() == 3
+    assert db.faces.len() == 2
+    assert db.emb.len() == 256
+    assert db.errors == 1
+    assert db.photos[0].path == "G:\\a\\b.jpg"
+    assert db.faces[1].frames == 7
+    assert db.faces[1].photo == 1
+    assert db.faces[0].thumb_len == 200
+    assert db.file_len == text.len()
+}
+
+test "the names file is read, changed and written back" {
+    let text = r#"{"next_id":13,"persons":{"12":{"name":"","hidden":true,"locked":false},"1":{"name":"Ali","hidden":false,"locked":false}},"assign":[1,1,0,12],"threshold":0.6,"rejected":[[1,12]]}"#
+    let p = People.from_file(std.json.decode<PeopleFile>(text)?, 6)
+    let ids = p.sorted_ids()
+    assert ids.len() == 2
+    assert ids[0] == 1 && ids[1] == 12
+    assert p.assign.len() == 6
+    assert p.is_named(1) && !p.is_named(12) && !p.is_named(99)
+    assert p.rejected.len() == 1
+    let back = std.json.encode(p.to_file())
+    let q = People.from_file(std.json.decode<PeopleFile>(back)?, 6)
+    assert q.sorted_ids().len() == 2 && q.assign[3] == 12 && q.next_id == 13
+    assert q.find_by_name("  ALI ") == .Some(1)
+    assert q.find_by_name("") is .None
+    let fresh = q.new_person("Siti")
+    assert fresh == 13 && q.next_id == 14
+    q.merge(12, 1)
+    assert q.assign[3] == 1 && q.sorted_ids().len() == 2
+    assert q.persons.get(1)?.locked
+    q.drop_empty()
+    assert q.sorted_ids().len() == 1
+}

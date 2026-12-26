@@ -1,0 +1,180 @@
+// What is kept on disk (the same files the Rust face engine writes):
+//   faces.jsonl  one line per scanned photo or video: path, size, date, faces with their face prints
+//   thumbs.bin   the small face pictures, one after another
+//   people.json  which face belongs to which person, and the names you gave
+namespace facegrouper
+
+pub const EMB_DIM: u64 = 128
+
+@derive(std.Json)
+pub struct FaceRec {
+    b: Vec<f32>,
+    sc: f32,
+    e: Vec<f32>,
+    t: Vec<u64>,
+    @std.Json(omit_empty)
+    n: Option<u32>,
+    @std.Json(omit_empty)
+    ts: Option<f32>,
+}
+
+@derive(std.Json)
+pub struct VideoRec { d: f32, fr: u32 }
+
+@derive(std.Json)
+pub struct PhotoRec {
+    p: str,
+    m: i64,
+    s: u64,
+    w: u32,
+    h: u32,
+    f: Vec<FaceRec>,
+    @std.Json(omit_empty)
+    err: Option<str>,
+    @std.Json(omit_empty)
+    v: Option<VideoRec>,
+}
+
+@derive(std.Json)
+pub struct Person { name: str, hidden: bool, locked: bool }
+
+@derive(std.Json)
+pub struct PeopleFile { next_id: u32, persons: Map<str, Person>, assign: Vec<u32>, threshold: f32, rejected: Vec<Vec<u32>> }
+
+pub struct Photo { path: str, w: u32, h: u32, size: u64, video: bool, seconds: f32 }
+
+@derive(Copy)
+pub struct Face { photo: u32, x: f32, y: f32, w: f32, h: f32, score: f32, thumb_at: u64, thumb_len: u64, frames: u32, at: f32 }
+
+/// Everything read from faces.jsonl. A face's number is its position in `faces`.
+pub struct Db { photos: Vec<Photo>, faces: Vec<Face>, emb: Vec<f32>, errors: u64, file_len: u64 }
+
+pub fn faces_path(dir: str) -> str { std.path.join(dir, "faces.jsonl") }
+pub fn thumbs_path(dir: str) -> str { std.path.join(dir, "thumbs.bin") }
+pub fn people_path(dir: str) -> str { std.path.join(dir, "people.json") }
+
+/// Read the index from the bytes of faces.jsonl. A line cut short by a crash is skipped.
+pub fn parse(src: [u8]) -> Db {
+    let db = Db { photos: [], faces: [], emb: [], errors: 0, file_len: src.len() }
+    let at: u64 = 0
+    while at < src.len() {
+        let start = at
+        let end = std.bytes.next_line(src, mut at)
+        if end <= start { continue }
+        let got = try std.json.decode_bytes<PhotoRec>(src[start..end])
+        if got is .Ok(rec) {
+            if rec.err.is_some() { db.errors = db.errors + 1 }
+            let pid = db.photos.len().to_u32()
+            let seconds: f32 = if rec.v is .Some(v) { v.d } else { 0.0 }
+            db.photos.push(Photo { path: rec.p.clone(), w: rec.w, h: rec.h, size: rec.s, video: rec.v.is_some(), seconds })
+            for f in rec.f {
+                if f.e.len() != EMB_DIM || f.b.len() != 4 || f.t.len() != 2 { continue }
+                db.faces.push(Face {
+                    photo: pid, x: f.b[0], y: f.b[1], w: f.b[2], h: f.b[3], score: f.sc,
+                    thumb_at: f.t[0], thumb_len: f.t[1], frames: f.n ?? 0, at: f.ts ?? 0.0,
+                })
+                for x in f.e { db.emb.push(x) }
+            }
+        }
+    }
+    db
+}
+
+/// The names file in memory. `ids` lists the people in rising order of their number.
+pub struct People { next_id: u32, persons: Map<u32, Person>, assign: Vec<u32>, threshold: f32, rejected: Vec<(u32, u32)> }
+
+pub fn People.from_file(move f: PeopleFile, n_faces: u64) -> People {
+    let p = People { next_id: if f.next_id == 0 { 1 } else { f.next_id }, persons: Map.new(), assign: move f.assign, threshold: f.threshold, rejected: [] }
+    for key in f.persons.keys_view() {
+        let got: Option<u64> = try std.num.parse_u64(key)
+        if got is .Some(id) {
+            if f.persons.get_view(key) is .Some(person) {
+                p.persons.insert(id.to_u32(), person.to_owned())
+            }
+        }
+    }
+    for pair in f.rejected {
+        if pair.len() == 2 { p.rejected.push((pair[0], pair[1])) }
+    }
+    while p.assign.len() < n_faces { p.assign.push(0) }
+    if p.assign.len() > n_faces { p.assign.truncate(n_faces) }
+    p
+}
+
+pub fn People.to_file(p: People) -> PeopleFile {
+    let persons: Map<str, Person> = Map.new()
+    for id in p.sorted_ids() {
+        if p.persons.get_view(id) is .Some(person) { persons.insert("$id", person.to_owned()) }
+    }
+    let rejected: Vec<Vec<u32>> = []
+    for pair in p.rejected { rejected.push([pair.0, pair.1]) }
+    PeopleFile { next_id: p.next_id, persons: move persons, assign: p.assign.clone(), threshold: p.threshold, rejected: move rejected }
+}
+
+pub fn People.load(dir: str, n_faces: u64) -> People needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad } {
+    let path = people_path(dir)
+    if !std.sys.Fs.exists(path)? {
+        return People.from_file(PeopleFile { next_id: 1, persons: Map.new(), assign: [], threshold: 0.6, rejected: [] }, n_faces)
+    }
+    let bytes = std.sys.Fs.read(path)?
+    People.from_file(std.json.decode_bytes<PeopleFile>(bytes)?, n_faces)
+}
+
+/// Save the names file: written whole under another name first, then put in place.
+pub fn People.save(p: People, dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let text = std.json.encode(p.to_file())
+    std.sys.Fs.write_atomic(people_path(dir), text)?
+}
+
+pub fn People.is_named(p: People, id: u32) -> bool {
+    if p.persons.get_view(id) is .Some(person) { person.name.trim().len() > 0 } else { false }
+}
+
+/// The numbers of all people, lowest first.
+pub fn People.sorted_ids(p: People) -> Vec<u32> {
+    let ids: Vec<u32> = []
+    for id in p.persons.keys_view() { ids.push(id) }
+    ids.sort()
+    ids
+}
+
+pub fn People.new_person(mut p: People, name: str) -> u32 {
+    let id = p.next_id
+    p.next_id = id + 1
+    p.persons.insert(id, Person { name: name.clone(), hidden: false, locked: false })
+    id
+}
+
+pub fn People.find_by_name(p: People, name: str) -> Option<u32> {
+    let want = lower(name.trim())
+    if want.is_empty() { return .None }
+    for id in p.sorted_ids() {
+        if p.persons.get_view(id) is .Some(person) {
+            if lower(person.name.trim()) == want { return .Some(id) }
+        }
+    }
+    .None
+}
+
+pub fn People.lock(mut p: People, id: u32) {
+    if p.persons.lookup(id) is .Some(person) {
+        p.persons.insert(id, Person { locked: true, ..person })
+    }
+}
+
+/// Move every face of `from` into `into` and drop `from`.
+pub fn People.merge(mut p: People, from: u32, into: u32) {
+    if from == into || from == 0 || into == 0 { return }
+    for i in 0..p.assign.len() {
+        if p.assign[i] == from { p.assign[i] = into }
+    }
+    let _ = p.persons.remove(from)
+    p.lock(into)
+}
+
+/// Remove people that no longer have any face.
+pub fn People.drop_empty(mut p: People) {
+    let used: Set<u32> = Set.new()
+    for a in p.assign { let _ = used.insert(a) }
+    p.persons.retain { id, _person => used.contains(id) }
+}

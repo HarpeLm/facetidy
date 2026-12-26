@@ -1,0 +1,147 @@
+// Small helpers shared by the whole app: text, paths and web addresses.
+namespace facegrouper
+
+/// Lower-case the plain letters A to Z; everything else is kept.
+pub fn lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let b: [u8] = s
+    for c in b { out.push_byte(std.text.ascii_lower(c)) }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Is this photo inside the place the page is filtered to ("" = everywhere)?
+/// A place is the start of a path and ends with a backslash, like `G:\` or `G:\Phone Backups\`.
+pub fn in_src(path: str, src: str) -> bool {
+    if src.is_empty() { return true }
+    if path.len() < src.len() { return false }
+    let a: [u8] = path
+    let b: [u8] = src
+    for i in 0..b.len() {
+        if std.text.ascii_lower(a[i]) != std.text.ascii_lower(b[i]) { return false }
+    }
+    true
+}
+
+/// The parts of a path between the slashes.
+pub fn path_parts(path: str) -> Vec<str> {
+    let parts: Vec<str> = []
+    for piece in path.replace("/", "\\").split("\\") {
+        if !piece.is_empty() { parts.push(piece.clone()) }
+    }
+    parts
+}
+
+/// The top folder a photo sits in, for the summary shown before deleting.
+pub fn top_folder(path: str) -> str {
+    let parts = path_parts(path)
+    if parts.is_empty() { return "" }
+    let n: u64 = if parts.len() > 3 && lower(parts[1]) == "users" { 4 } else { 2 }
+    let most: u64 = if parts.len() > 1 { parts.len() - 1 } else { 1 }
+    let take = std.num.max(std.num.min(n, most), 1)
+    let out = ""
+    for i in 0..take {
+        if i > 0 { out.push("\\") }
+        out.push(parts[i])
+    }
+    out
+}
+
+/// The folder a file is in, and the file's own name.
+pub fn split_name(path: str) -> (str, str) {
+    let b: [u8] = path
+    let cut: u64 = 0
+    let found = false
+    for i in 0..b.len() {
+        if b[i] == '\\' || b[i] == '/' {
+            cut = i
+            found = true
+        }
+    }
+    if !found { return ("", path.clone()) }
+    (std.text.from_utf8_lossy(b[0..cut]), std.text.from_utf8_lossy(b[cut + 1..b.len()]))
+}
+
+/// The ending of a file name in small letters, without the dot ("" when there is none).
+pub fn extension(path: str) -> str {
+    let name = split_name(path).1
+    let b: [u8] = name
+    let at: u64 = b.len()
+    for i in 0..b.len() {
+        if b[i] == '.' { at = i }
+    }
+    if at >= b.len() { return "" }
+    lower(std.text.from_utf8_lossy(b[at + 1..b.len()]))
+}
+
+/// Windows refuses paths longer than 260 letters unless they start like this.
+pub fn long_path(p: str) -> str {
+    let b: [u8] = p
+    if b.len() > 2 && b[1] == ':' && !p.starts_with("\\\\?\\") {
+        let out = "\\\\?\\"
+        out.push(p.replace("/", "\\"))
+        out
+    } else {
+        p.clone()
+    }
+}
+
+priv fn hex_value(c: u8) -> Option<u8> {
+    if c >= '0' && c <= '9' { .Some(c - '0') }
+    else if c >= 'a' && c <= 'f' { .Some(c - 'a' + 10) }
+    else if c >= 'A' && c <= 'F' { .Some(c - 'A' + 10) }
+    else { .None }
+}
+
+/// Turn %20 and friends in a web address back into text.
+pub fn url_decode(s: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        if s[i] == '%' && i + 2 < s.len() {
+            if hex_value(s[i + 1]) is .Some(hi) {
+                if hex_value(s[i + 2]) is .Some(lo) {
+                    out.push_byte(hi * 16 + lo)
+                    i += 3
+                    continue
+                }
+            }
+        }
+        out.push_byte(s[i])
+        i += 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// One value of the part after the `?` in a web address.
+pub fn query_get(query: [u8], key: str) -> Option<str> {
+    let k: [u8] = key
+    let at: u64 = 0
+    while at < query.len() {
+        let end = std.bytes.find_byte(query, at, query.len(), '&')
+        let eq = std.bytes.find_byte(query, at, end, '=')
+        if eq < end && eq - at == k.len() && std.bytes.cmp(query[at..eq], k) is .Equal {
+            return .Some(url_decode(query[eq + 1..end]))
+        }
+        at = end + 1
+    }
+    .None
+}
+
+pub fn query_u64(query: [u8], key: str) -> Option<u64> {
+    if query_get(query, key) is .Some(text) {
+        let got: Option<u64> = try std.num.parse_u64(text)
+        got
+    } else {
+        .None
+    }
+}
+
+/// Biggest first, for sorting by a score.
+pub fn desc(a: f32, b: f32) -> std.Ordering {
+    if a > b { .Less } else if a < b { .Greater } else { .Equal }
+}
+
+/// 1234567 bytes as "1.2 MB".
+pub fn two(n: u64) -> str {
+    if n < 10 { "0$n" } else { "$n" }
+}

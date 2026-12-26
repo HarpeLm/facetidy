@@ -1,0 +1,117 @@
+// The photo editor of the People page: Light Craft and Photo Craft.
+// The page sends what the sliders say; this side makes the picture with `render` (craft.blood).
+// Reading a photo file into pixels and writing pixels as a JPEG is asked of the face engine,
+// because Blood has no JPEG reader. The original photo is only ever read: saving makes a new file.
+namespace facegrouper
+
+/// The long side of the picture shown while editing.
+const PREVIEW_EDGE: str = "1400"
+
+/// The photo that is open in the editor: its small picture, kept in memory while the sliders move.
+pub struct EditSession { open: bool, photo: u32, gen: u64, img: Img }
+
+pub fn no_edit() -> EditSession { EditSession { open: false, photo: 0, gen: 0, img: blank(1, 1, 1, 1) } }
+
+@derive(std.Json) pub struct EditOpen { photo: u32, name: str, folder: str, w: u64, h: u64, pw: u64, ph: u64 }
+@derive(std.Json) pub struct EditSaved { path: str, name: str, folder: str, w: u64, h: u64, bytes: u64 }
+
+pub fn work_dir(data: str) -> str { std.path.join(data, "edit") }
+
+/// Run the face engine and wait for it. Its last line of complaint becomes the problem text.
+priv fn ask_engine(s: State, args: Vec<str>, what: str) needs { std.sys.Process } fails { Problem } {
+    let cmd = std.sys.command(s.engine)
+    cmd.args = args.clone()
+    cmd.stdout = std.sys.Stream.Capture
+    cmd.stderr = std.sys.Stream.Capture
+    let got = try std.sys.Process.run_status(cmd)
+    let .Ok(out) = got else { fail Problem { why: "The face engine is missing: ${s.engine}" } }
+    if out.status is .Code { code } {
+        if code == 0 { return }
+    }
+    let last = ""
+    for line in out.stderr.lines() {
+        let t = line.trim()
+        if !t.is_empty() { last = t.clone() }
+    }
+    fail Problem { why: "$what ${last.replace("Error: ", "")}" }
+}
+
+/// The path of an indexed photo that can be edited.
+priv fn editable(s: State, photo: u32) -> str fails { Problem } {
+    if photo.to_u64() >= s.db.photos.len() { fail Problem { why: "no such photo" } }
+    if s.db.photos[photo.to_u64()].video { fail Problem { why: "This is a video. Open it in Video Craft." } }
+    s.db.photos[photo.to_u64()].path.clone()
+}
+
+/// Read the small picture of this photo into memory (unless it is there already).
+priv fn bring(mut s: State, photo: u32) needs { std.sys.Fs, std.sys.Process } fails { Problem, std.sys.IoError } {
+    if s.edit.open && s.edit.photo == photo && s.edit.gen == s.db.file_len { return }
+    let path = editable(s, photo)?
+    if !exists(long_path(path)) { fail Problem { why: "The file is not reachable (is the drive plugged in?)" } }
+    std.sys.Fs.make_dir_all(work_dir(s.data))?
+    let raw = std.path.join(work_dir(s.data), "preview.raw")
+    remove_quiet(raw)
+    ask_engine(s, ["pixels", path.clone(), raw.clone(), "--limit", PREVIEW_EDGE], "This photo could not be opened.")?
+    let bytes = std.sys.Fs.read(raw)?
+    remove_quiet(raw)
+    s.edit = EditSession { open: true, photo, gen: s.db.file_len, img: img_from(move bytes)? }
+}
+
+pub fn edit_open(mut s: State, photo: u32) -> EditOpen needs { std.sys.Fs, std.sys.Process } fails { Problem, std.sys.IoError } {
+    bring(mut s, photo)?
+    let (folder, name) = split_name(s.db.photos[photo.to_u64()].path)
+    EditOpen { photo, name, folder, w: s.edit.img.fw, h: s.edit.img.fh, pw: s.edit.img.w, ph: s.edit.img.h }
+}
+
+/// The picture the page shows for these slider positions, as a BMP file.
+pub fn edit_preview(mut s: State, photo: u32, look: Look, cropped: bool) -> Vec<u8> needs { std.sys.Fs, std.sys.Process } fails { Problem, std.sys.IoError } {
+    bring(mut s, photo)?
+    to_bmp(render(s.edit.img, look, cropped))
+}
+
+/// A name for the new file that is not taken: "IMG_1 (edited).jpg", then "IMG_1 (edited 2).jpg", ...
+pub fn spare_name(folder: str, stem: str, tag: str, ext: str) -> str needs { std.sys.Fs } fails { Problem } {
+    for n in 1..1000 {
+        let name = if n == 1 { "$stem ($tag).$ext" } else { "$stem ($tag $n).$ext" }
+        let path = "$folder\\$name"
+        if !exists(long_path(path)) { return path }
+    }
+    fail Problem { why: "There are too many edited copies of this file already." }
+}
+
+pub fn stem_of(name: str) -> str {
+    let b: [u8] = name
+    let dot = b.len()
+    for i in 0..b.len() {
+        if b[i] == '.' { dot = i }
+    }
+    if dot == 0 || dot == b.len() { return name.clone() }
+    std.text.from_utf8_lossy(b[0..dot])
+}
+
+/// Make the full-size edited photo and save it as a new JPEG next to the original.
+pub fn edit_save(mut s: State, photo: u32, look: Look) -> EditSaved needs { std.sys.Fs, std.sys.Process } fails { Problem, std.sys.IoError } {
+    let path = editable(s, photo)?
+    if !exists(long_path(path)) { fail Problem { why: "The file is not reachable (is the drive plugged in?)" } }
+    let (folder, name) = split_name(path)
+    std.sys.Fs.make_dir_all(work_dir(s.data))?
+    let raw_in = std.path.join(work_dir(s.data), "full.raw")
+    let raw_out = std.path.join(work_dir(s.data), "edited.raw")
+    remove_quiet(raw_in)
+    remove_quiet(raw_out)
+    ask_engine(s, ["pixels", path.clone(), raw_in.clone()], "This photo could not be opened.")?
+    let bytes = std.sys.Fs.read(raw_in)?
+    remove_quiet(raw_in)
+    let full = img_from(move bytes)?
+    let done = render(full, look, true)
+    let w = done.w
+    let h = done.h
+    let Img { px, .. } = move done
+    std.sys.Fs.write(raw_out, px)?
+    let to = spare_name(folder, stem_of(name), "edited", "jpg")?
+    let saved = try ask_engine(s, ["encode", raw_out.clone(), to.clone(), path.clone()], "The edited photo could not be saved.")
+    remove_quiet(raw_out)
+    if saved is .Err(p) { fail move p }
+    let st = std.sys.Fs.stat(long_path(to))?
+    EditSaved { path: to.clone(), name: split_name(to).1, folder, w, h, bytes: st.len }
+}

@@ -1,0 +1,180 @@
+// Changing the index on disk: taking deleted photos out, and writing new places after a move.
+// Every change is written whole under another name first and only then put in place.
+namespace facegrouper
+
+/// Something went wrong that the person using the app should read.
+pub struct Problem { why: str }
+
+priv fn new_faces(dir: str) -> str { std.path.join(dir, "faces.jsonl.new") }
+priv fn new_people(dir: str) -> str { std.path.join(dir, "people.json.new") }
+
+pub fn remove_quiet(path: str) needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.remove(path)
+}
+
+pub fn io_text(kind: std.sys.IoKind) -> str {
+    match kind {
+        .NotFound => "it is not there",
+        .Denied => "Windows refused (is it open in another program?)",
+        .Exists => "something with that name is already there",
+        .NotDir => "a folder in its path is not a folder",
+        .IsDir => "it is a folder",
+        .NotEmpty => "the folder is not empty",
+        .TimedOut => "it took too long",
+        .Other { code } => "Windows error $code",
+        _ => "it could not be read or written",
+    }
+}
+
+priv fn people_fit(path: str, n_faces: u64) -> bool needs { std.sys.Fs } {
+    try {
+        let bytes = std.sys.Fs.read(path)?
+        let f = std.json.decode_bytes<PeopleFile>(bytes)?
+        f.assign.len() == n_faces
+    } catch {
+        _ => false
+    }
+}
+
+priv fn load_file(path: str) -> Db needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(path)? { return Db { photos: [], faces: [], emb: [], errors: 0, file_len: 0 } }
+    let bytes = std.sys.Fs.read(path)?
+    parse(bytes)
+}
+
+/// Finish, or undo, a removal of photos that was cut short (crash, power cut).
+/// The two ".new" files are only ever complete files, written people first and put in place faces first.
+priv fn settle(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    remove_quiet(std.path.join(dir, "faces.jsonl.tmp"))
+    remove_quiet(std.path.join(dir, "people.json.new.tmp"))
+    let nf = new_faces(dir)
+    let np = new_people(dir)
+    let has_faces = std.sys.Fs.exists(nf)?
+    let has_people = std.sys.Fs.exists(np)?
+    if has_faces && has_people {
+        std.sys.Fs.rename(nf, faces_path(dir))?
+        std.sys.Fs.rename(np, people_path(dir))?
+    } else if has_faces {
+        std.sys.Fs.remove(nf)?
+    } else if has_people {
+        // Either the new face list was never finished (drop the new names file),
+        // or it is already in place (the new names file belongs to it).
+        let n = load_file(faces_path(dir))?.faces.len()
+        if people_fit(np, n) {
+            std.sys.Fs.rename(np, people_path(dir))?
+        } else {
+            std.sys.Fs.remove(np)?
+        }
+    }
+}
+
+pub fn load_db(dir: str) -> Db needs { std.sys.Fs } fails { std.sys.IoError } {
+    settle(dir)?
+    load_file(faces_path(dir))?
+}
+
+/// Take photos out of the index after their files were deleted from disk.
+/// Face numbers shift, so the face list and the names file are rewritten together.
+/// Returns the index as it is now.
+pub fn remove_photos(dir: str, gone: Set<u32>, db: Db, mut people: People) -> Db needs { std.sys.Fs } fails { std.sys.IoError, Problem } {
+    let assign: Vec<u32> = []
+    for i in 0..db.faces.len() {
+        if !gone.contains(db.faces[i].photo) { assign.push(people.assign[i]) }
+    }
+    let next = People { next_id: people.next_id, persons: people.persons.clone(), assign: move assign, threshold: people.threshold, rejected: [] }
+    next.drop_empty()
+    for pair in people.rejected {
+        if next.persons.contains(pair.0) && next.persons.contains(pair.1) { next.rejected.push(pair) }
+    }
+
+    // 1. the new names file, complete, under a name that marks it as waiting
+    let np_tmp = std.path.join(dir, "people.json.new.tmp")
+    std.sys.Fs.write_durable(np_tmp, std.json.encode(next.to_file()), std.os.SyncMode.Stable)?
+    std.sys.Fs.rename(np_tmp, new_people(dir))?
+
+    // 2. the new face list: every line of the old one except the removed photos
+    let src = std.sys.Fs.read(faces_path(dir))?
+    let out = std.bytes.Bytes.with_capacity(src.len())
+    let pid: u32 = 0
+    let kept: u64 = 0
+    let at: u64 = 0
+    while at < src.len() {
+        let start = at
+        let end = std.bytes.next_line(src, mut at)
+        if end <= start { continue }
+        let rec = try std.json.decode_bytes<PhotoRec>(src[start..end])
+        if rec.is_err() { continue }
+        if !gone.contains(pid) {
+            out.push_bytes(src[start..end])
+            out.push_byte('\n')
+            kept += 1
+        }
+        pid += 1
+    }
+    if pid.to_u64() != db.photos.len() {
+        remove_quiet(new_people(dir))
+        fail Problem { why: "the list of scanned photos changed on disk; close and reopen Face Grouper" }
+    }
+    let nf_tmp = std.path.join(dir, "faces.jsonl.tmp")
+    std.sys.Fs.write_durable(nf_tmp, out.view_of(), std.os.SyncMode.Stable)?
+    std.sys.Fs.rename(nf_tmp, new_faces(dir))?
+
+    // 3. put both in place (a crash between the two is repaired by settle() at the next start)
+    std.sys.Fs.rename(new_faces(dir), faces_path(dir))?
+    std.sys.Fs.rename(new_people(dir), people_path(dir))?
+
+    let fresh = load_file(faces_path(dir))?
+    if fresh.photos.len() != kept || fresh.faces.len() != next.assign.len() {
+        fail Problem { why: "the index does not add up after the removal; close and reopen Face Grouper" }
+    }
+    people = move next
+    fresh
+}
+
+/// Photos were moved to other folders: write their new places into the index.
+/// Faces keep their order, so the names file is not touched. Returns how many lines changed.
+pub fn rename_paths(dir: str, moved: Map<str, str>) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, Problem } {
+    let src = std.sys.Fs.read(faces_path(dir))?
+    let before = parse(src)
+    let out = std.bytes.Bytes.with_capacity(src.len())
+    let changed: u64 = 0
+    let at: u64 = 0
+    while at < src.len() {
+        let start = at
+        let end = std.bytes.next_line(src, mut at)
+        if end <= start { continue }
+        let got = try std.json.decode_bytes<PhotoRec>(src[start..end])
+        if got is .Ok(rec) {
+            if moved.lookup(rec.p) is .Some(place) {
+                out.push_str(std.json.encode(PhotoRec { p: place, ..rec }))
+                changed += 1
+            } else {
+                out.push_bytes(src[start..end])
+            }
+            out.push_byte('\n')
+        }
+    }
+    // Nothing but the places may differ: same photos, same faces, same face prints, same small pictures.
+    let after = parse(out.view_of())
+    let same = after.photos.len() == before.photos.len() && after.faces.len() == before.faces.len() && after.emb.len() == before.emb.len()
+    if same {
+        for i in 0..after.emb.len() {
+            if after.emb[i] != before.emb[i] { same = false }
+        }
+        for i in 0..after.faces.len() {
+            let a = after.faces[i]
+            let b = before.faces[i]
+            if a.photo != b.photo || a.thumb_at != b.thumb_at || a.thumb_len != b.thumb_len || a.x != b.x || a.y != b.y || a.w != b.w || a.h != b.h || a.frames != b.frames {
+                same = false
+            }
+        }
+        for i in 0..after.photos.len() {
+            if after.photos[i].size != before.photos[i].size || after.photos[i].video != before.photos[i].video { same = false }
+        }
+    }
+    if !same { fail Problem { why: "the rewritten list of photos does not match the old one; nothing was saved" } }
+    let tmp = std.path.join(dir, "faces.jsonl.moving")
+    std.sys.Fs.write_durable(tmp, out.view_of(), std.os.SyncMode.Stable)?
+    std.sys.Fs.rename(tmp, faces_path(dir))?
+    changed
+}

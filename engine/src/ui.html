@@ -1,0 +1,475 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Face Grouper</title>
+<style>
+  :root {
+    --bg: #f6f4ef; --panel: #ffffff; --ink: #1d1b16; --muted: #6f6a5e; --line: #e2ddd0;
+    --accent: #1f5f4a; --accent-ink: #ffffff; --warn: #a23b2a; --pick: #e8b339;
+    --radius: 10px; --gap: 14px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #15140f; --panel: #1f1d17; --ink: #efeadc; --muted: #a29b8a; --line: #34312a; --accent: #5fbf9c; --accent-ink: #0d1a15; --warn: #e2806e; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.45 "Segoe UI", system-ui, sans-serif; }
+  header { position: sticky; top: 0; z-index: 5; background: var(--panel); border-bottom: 1px solid var(--line); padding: 12px 22px; display: flex; flex-wrap: wrap; gap: 12px 18px; align-items: center; }
+  header h1 { font-size: 18px; margin: 0; letter-spacing: .2px; }
+  header h1 a { color: inherit; text-decoration: none; }
+  #stats { color: var(--muted); font-size: 13px; flex: 1 1 260px; }
+  #src { max-width: 260px; }
+  .filtered { background: var(--panel); border: 1px solid var(--accent); border-radius: var(--radius); padding: 8px 12px; margin-bottom: 14px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; font-size: 14px; }
+  input[type=text], select { font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; }
+  input[type=text]:focus, select:focus, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  button { font: inherit; cursor: pointer; border-radius: 8px; padding: 7px 13px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
+  button.danger { color: var(--warn); }
+  button:disabled { opacity: .45; cursor: default; }
+  label.inline { color: var(--muted); font-size: 13px; display: inline-flex; gap: 6px; align-items: center; }
+  main { padding: 20px 22px 60px; max-width: 1500px; margin: 0 auto; }
+  h2 { font-size: 15px; margin: 22px 0 10px; color: var(--muted); font-weight: 600; text-transform: none; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: var(--gap); }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; cursor: pointer; position: relative; display: flex; flex-direction: column; }
+  .card:hover { border-color: var(--accent); }
+  .card.picked { outline: 3px solid var(--pick); outline-offset: -1px; }
+  .card img { width: 100%; aspect-ratio: 1; object-fit: cover; display: block; background: var(--line); }
+  .card .meta { padding: 8px 10px 10px; }
+  .card .name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .card .name.unnamed { color: var(--muted); font-weight: 400; }
+  .card .count { color: var(--muted); font-size: 12.5px; }
+  .card .pick { position: absolute; top: 6px; left: 6px; width: 22px; height: 22px; }
+  .faces { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 8px; }
+  .face { position: relative; border-radius: 8px; overflow: hidden; cursor: pointer; background: var(--line); border: 1px solid var(--line); }
+  .face img { width: 100%; aspect-ratio: 1; object-fit: cover; display: block; }
+  .face.picked { outline: 3px solid var(--pick); outline-offset: -2px; }
+  .bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 0 0 16px; }
+  .bar .title { font-size: 22px; font-weight: 600; margin-right: 6px; }
+  .bar .sub { color: var(--muted); }
+  .tools { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 16px; }
+  .hint { color: var(--muted); font-size: 13px; }
+  .empty { color: var(--muted); padding: 40px 0; text-align: center; }
+  #lightbox { position: fixed; inset: 0; background: rgba(10,10,8,.93); display: none; z-index: 20; flex-direction: column; }
+  #lightbox.open { display: flex; }
+  #lightbox .stage { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 14px; }
+  #lightbox img { max-width: 100%; max-height: 100%; object-fit: contain; }
+  #lightbox .foot { color: #e9e4d6; padding: 10px 18px 14px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; background: #14130f; }
+  #lightbox .foot .path { flex: 1 1 300px; font-size: 13px; word-break: break-all; color: #bdb7a6; }
+  #lightbox button { background: #2a2822; color: #efeadc; border-color: #45413a; }
+  .pair { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px; margin-bottom: 14px; display: grid; grid-template-columns: 1fr auto 1fr; gap: 14px; align-items: center; }
+  .pair .side h3 { margin: 0 0 8px; font-size: 14px; font-weight: 600; }
+  .pair .side h3 a { color: inherit; }
+  .pair .side h3 span { color: var(--muted); font-weight: 400; }
+  .pair .strip { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 5px; }
+  .pair .strip img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 6px; background: var(--line); display: block; }
+  .pair .mid { display: flex; flex-direction: column; gap: 8px; align-items: stretch; min-width: 150px; text-align: center; }
+  .pair .mid .score { color: var(--muted); font-size: 13px; }
+  .pair.current { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
+  @media (max-width: 900px) { .pair { grid-template-columns: 1fr; } }
+  .alike { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: var(--gap); margin-bottom: 8px; }
+  .alike .card { cursor: default; }
+  .alike .card .meta { display: flex; flex-direction: column; gap: 6px; }
+  .alike .card button { padding: 5px 8px; font-size: 13px; }
+  .namebox { position: relative; display: inline-block; }
+  .sugg { position: absolute; top: calc(100% + 4px); left: 0; min-width: 100%; width: max-content; max-width: 360px; max-height: 330px; overflow: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,.28); z-index: 10; display: none; }
+  .sugg.open { display: block; }
+  .sugg .opt { display: flex; gap: 10px; align-items: center; padding: 6px 12px 6px 8px; cursor: pointer; }
+  .sugg .opt img { width: 32px; height: 32px; border-radius: 50%; object-fit: cover; background: var(--line); flex: none; }
+  .sugg .opt .n { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sugg .opt .c { color: var(--muted); font-size: 12.5px; margin-left: auto; padding-left: 14px; white-space: nowrap; }
+  .sugg .opt.on, .sugg .opt:hover { background: var(--bg); }
+  .sugg .none { padding: 8px 12px; color: var(--muted); font-size: 13px; }
+  button.danger.solid { background: var(--warn); color: var(--bg); border-color: var(--warn); font-weight: 600; }
+  #dlg { position: fixed; inset: 0; background: rgba(10,10,8,.72); display: none; z-index: 25; align-items: center; justify-content: center; padding: 20px; }
+  #dlg.open { display: flex; }
+  #dlg .box { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 20px 22px; width: min(600px, 100%); max-height: 90vh; overflow: auto; }
+  #dlg h3 { margin: 0 0 10px; font-size: 18px; }
+  #dlg p { margin: 8px 0; }
+  #dlg ul { margin: 6px 0; padding-left: 20px; color: var(--muted); font-size: 13px; word-break: break-all; }
+  #dlg label.opt { display: flex; gap: 8px; align-items: flex-start; margin: 6px 0; cursor: pointer; }
+  #dlg .note { color: var(--muted); font-size: 13px; }
+  #dlg .warn { color: var(--warn); }
+  #dlg .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 14px; }
+  #dlg .row .gap { flex: 1; }
+  #dlg input[type=text] { width: 110px; }
+  #toast { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 9px 16px; border-radius: 20px; font-size: 14px; display: none; z-index: 30; }
+</style>
+</head>
+<body>
+<header>
+  <h1><a href="#/">Face Grouper</a></h1>
+  <div id="stats"></div>
+  <input type="text" id="q" placeholder="Find a name" aria-label="Find a name">
+  <label class="inline">Photos from
+    <select id="src" aria-label="Show only photos from this drive or folder"><option value="">All drives</option></select></label>
+  <label class="inline">At least
+    <select id="minc" aria-label="Smallest group to show"><option>2</option><option selected>3</option><option>5</option><option>10</option><option>25</option></select> faces</label>
+  <label class="inline"><input type="checkbox" id="showHidden"> Show hidden</label>
+</header>
+<main id="view"></main>
+<div id="lightbox" role="dialog" aria-label="Photo">
+  <div class="stage"><img id="lbImg" alt=""></div>
+  <div class="foot">
+    <div class="path" id="lbPath"></div>
+    <button id="lbPrev">Previous</button><button id="lbNext">Next</button>
+    <button id="lbReveal">Show in folder</button><button id="lbClose">Close</button>
+  </div>
+</div>
+<div id="dlg" role="dialog" aria-modal="true" aria-labelledby="dlgTitle"><div class="box" id="dlgBox"></div></div>
+<div id="toast" role="status"></div>
+<script>
+const $ = (s, el = document) => el.querySelector(s);
+const el = (tag, props = {}, ...kids) => { const e = document.createElement(tag); Object.assign(e, props); for (const k of kids) e.append(k); return e; };
+// Face numbers shift when photos are deleted. "gen" is the version of the index this page has loaded:
+// it goes with every change (an out-of-date page is refused) and into picture addresses (no stale pictures).
+let gen = 0;
+const thumb = (id) => `/thumb?id=${id}&v=${gen}`;
+const api = async (path, body) => {
+  const r = await fetch(path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ gen, ...body }) } : undefined);
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || 'Something went wrong');
+  return j;
+};
+const toast = (msg) => { const t = $('#toast'); t.textContent = msg; t.style.display = 'block'; clearTimeout(toast.t); toast.t = setTimeout(() => t.style.display = 'none', 2600); };
+const plural = (n, w) => n.toLocaleString() + ' ' + w + (n === 1 ? '' : 's');
+const size = (b) => b >= 1 << 30 ? (b / (1 << 30)).toFixed(1) + ' GB' : b >= 1 << 20 ? Math.round(b / (1 << 20)) + ' MB' : Math.max(1, Math.round(b / 1024)) + ' KB';
+
+let people = [], ungrouped = 0, picked = new Set(), names = [];
+
+// The place the page is filtered to: '' for everything, or the start of a path like "G:\\" or "G:\\Phone Backups\\".
+const src = () => $('#src').value;
+const srcQ = () => src() ? '&src=' + encodeURIComponent(src()) : '';
+const srcName = () => src().length > 3 ? src().replace(/\\$/, '') : src();
+async function loadSources() {
+  const sel = $('#src'), keep = localStorage.getItem('fg.src') || '';
+  const d = await api('/api/sources');
+  sel.textContent = ''; sel.append(el('option', { value: '', textContent: 'All drives' }));
+  d.sources.forEach(o => sel.append(el('option', { value: o.src, textContent: (o.level ? '\u00a0\u00a0\u00a0\u00a0' + o.label.replace(/^[A-Za-z]:\\/, '') : 'Drive ' + o.label) + ' · ' + plural(o.faces, 'face') })));
+  sel.value = d.sources.some(o => o.src === keep) ? keep : '';
+}
+// A line that says the page is filtered, with a way out.
+function filterNote() {
+  const all = el('button', { textContent: 'Show all drives' });
+  all.onclick = () => { $('#src').value = ''; $('#src').dispatchEvent(new Event('change')); };
+  return el('div', { className: 'filtered' }, el('span', { textContent: `Showing only photos from ${srcName()}. The counts are for that place only.` }), all);
+}
+
+async function loadPeople() {
+  // "count" is the faces in the place the page is filtered to, "total" the faces everywhere.
+  const data = await api('/api/people?f=1' + srcQ()); people = data.people; ungrouped = data.ungrouped;
+  names = people.filter(p => p.name).sort((a, b) => b.total - a.total);
+}
+
+// A text box that lists the names you already saved while you type. Returns the box wrapped with its list.
+function nameBox(input, { skip = 0, emptyText = '' } = {}) {
+  const wrap = el('span', { className: 'namebox' }), list = el('div', { className: 'sugg' });
+  list.setAttribute('role', 'listbox'); input.setAttribute('autocomplete', 'off');
+  wrap.append(input, list);
+  let on = -1, shown = [];
+  const close = () => { list.classList.remove('open'); on = -1; };
+  const choose = (p) => { input.value = p.name; close(); input.dispatchEvent(new Event('change')); };
+  const draw = () => {
+    const q = input.value.trim().toLowerCase();
+    shown = names.filter(p => p.id !== skip && (!q || p.name.toLowerCase().includes(q))).slice(0, 60);
+    list.textContent = '';
+    if (!shown.length) {
+      if (!emptyText || !q) return close();
+      list.append(el('div', { className: 'none', textContent: emptyText }));
+    }
+    shown.forEach((p, i) => {
+      const o = el('div', { className: 'opt' + (i === on ? ' on' : '') }, el('img', { src: thumb(p.cover), alt: '' }), el('span', { className: 'n', textContent: p.name }), el('span', { className: 'c', textContent: plural(p.total, 'face') }));
+      o.setAttribute('role', 'option');
+      o.onmousedown = (e) => { e.preventDefault(); choose(p); };
+      list.append(o);
+    });
+    list.classList.add('open');
+    const cur = list.querySelector('.opt.on'); if (cur) cur.scrollIntoView({ block: 'nearest' });
+  };
+  input.addEventListener('focus', draw);
+  input.addEventListener('input', () => { on = -1; draw(); });
+  input.addEventListener('blur', () => setTimeout(close, 120));
+  input.addEventListener('keydown', (e) => {
+    const open = list.classList.contains('open');
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (!open) { on = -1; draw(); }
+      if (!shown.length) return;
+      on = e.key === 'ArrowDown' ? (on + 1) % shown.length : (on <= 0 ? shown.length - 1 : on - 1);
+      draw();
+    } else if (e.key === 'Enter' && open && on >= 0) { e.preventDefault(); e.stopImmediatePropagation(); choose(shown[on]); }
+    else if (e.key === 'Escape' && open) { e.stopPropagation(); close(); }
+  });
+  return wrap;
+}
+
+// The box that asks before photo files are deleted. what = { persons: [...] } or { faces: [...] }.
+async function askDelete(what, after) {
+  let pv;
+  try { pv = await api('/api/delete/preview', what); } catch (e) { return toast(e.message); }
+  const dlg = $('#dlg'), box = $('#dlgBox'); box.textContent = '';
+  document.querySelectorAll('.sugg.open').forEach(x => x.classList.remove('open'));
+  const shut = () => { dlg.classList.remove('open'); document.removeEventListener('keydown', esc, true); };
+  const esc = (e) => { if (e.key === 'Escape' && !busy) { e.stopPropagation(); shut(); } };
+  let busy = false, all = false;
+  const solo = pv.photos - pv.shared;
+  box.append(el('h3', { id: 'dlgTitle', textContent: 'Delete photos from disk' }));
+  if (what.src) box.append(el('p', { className: 'warn', textContent: `Only photos from ${srcName()} are counted here. Photos of this choice in other places are not touched.` }));
+  box.append(el('p', { textContent: `${plural(pv.faces, 'face')} picked. They are in ${plural(pv.photos, 'photo file')} (${size(pv.bytes)}).` }));
+  const where = el('ul'); pv.folders.forEach(f => where.append(el('li', { textContent: `${f.name} · ${plural(f.count, 'photo')}` })));
+  if (pv.more_folders) where.append(el('li', { textContent: `and ${plural(pv.more_folders, 'more folder')}` }));
+  box.append(where);
+  if (pv.shared) {
+    box.append(el('p', { textContent: pv.shared === 1 ? 'One of these photos also has other faces in it: other people may be in the picture.' : `${pv.shared.toLocaleString()} of these photos also have other faces in them: other people may be in the picture.` }));
+    const mk = (val, text) => { const r = el('input', { type: 'radio', name: 'delShared', checked: all === val }); r.onchange = () => { all = val; fresh(); }; return el('label', { className: 'opt' }, r, el('span', { textContent: text })); };
+    box.append(mk(false, solo ? `Keep ${pv.shared === 1 ? 'that one' : 'those ' + pv.shared.toLocaleString()}. Delete only the ${plural(solo, 'photo')} with no other face.` : 'Keep them. Every photo here has other faces, so nothing is deleted.'), mk(true, `Delete all ${pv.photos.toLocaleString()}, also the ones with other faces.`));
+  }
+  if (pv.unreachable) box.append(el('p', { className: 'warn', textContent: `${plural(pv.unreachable, 'file')} cannot be reached now (is the drive plugged in?) and will be skipped.` }));
+  box.append(el('p', { className: 'note', textContent: 'The whole photo file is deleted, not only the face. Groups are made by a program and can hold a wrong face, so look through the faces first.' }));
+  const typed = el('input', { type: 'text' }); typed.setAttribute('aria-label', 'Type the number of photos to delete forever'); typed.setAttribute('autocomplete', 'off');
+  const ask = el('span', { className: 'note' });
+  const cancel = el('button', { textContent: 'Cancel' }); cancel.onclick = shut;
+  const bin = el('button', { textContent: 'Move to Recycle Bin' });
+  const forever = el('button', { className: 'danger solid', textContent: 'Delete forever' });
+  const count = () => all ? pv.photos : solo;
+  const fresh = () => {
+    const n = count();
+    ask.textContent = n ? `To delete forever, type ${n} here:` : 'Nothing to delete with this choice.';
+    typed.style.display = n ? '' : 'none';
+    bin.disabled = busy || !n; bin.textContent = `Move ${n.toLocaleString()} to Recycle Bin`;
+    forever.disabled = busy || !n || typed.value.trim() !== String(n); forever.textContent = `Delete ${n.toLocaleString()} forever`;
+    cancel.disabled = busy;
+  };
+  typed.oninput = fresh;
+  box.append(el('div', { className: 'row' }, ask, typed));
+  box.append(el('p', { className: 'note', textContent: 'Recycle Bin: you can restore the photos from the Windows Recycle Bin (on a drive that has none, Windows deletes them straight away). Delete forever cannot be undone.' }));
+  const status = el('span', { className: 'note' });
+  box.append(el('div', { className: 'row' }, cancel, el('span', { className: 'gap' }), status, bin, forever));
+  const go = async (mode) => {
+    const n = count(); busy = true; fresh(); status.textContent = mode === 'bin' ? 'Moving to the Recycle Bin...' : 'Deleting...';
+    let r;
+    try { r = await api('/api/delete', { ...what, include_shared: all, mode, expect: n }); }
+    catch (e) { busy = false; fresh(); status.textContent = ''; return toast(e.message); }
+    gen = r.gen; busy = false;
+    box.textContent = '';
+    box.append(el('h3', { textContent: mode === 'bin' ? 'Moved to the Recycle Bin' : 'Deleted' }));
+    box.append(el('p', { textContent: `${plural(r.deleted, 'photo file')} ${mode === 'bin' ? 'moved to the Recycle Bin' : 'deleted forever'}.` + (r.already_gone ? ` ${plural(r.already_gone, 'file')} had already been deleted before.` : '') }));
+    if (r.failed_count) {
+      box.append(el('p', { className: 'warn', textContent: `${plural(r.failed_count, 'file')} could not be deleted and ${r.failed_count === 1 ? 'is' : 'are'} still on disk:` }));
+      const ul = el('ul'); r.failed.forEach(f => ul.append(el('li', { textContent: `${f.path} (${f.why})` })));
+      if (r.failed_count > r.failed.length) ul.append(el('li', { textContent: `and ${r.failed_count - r.failed.length} more` }));
+      box.append(ul);
+    }
+    const ok = el('button', { className: 'primary', textContent: 'Close' }); ok.onclick = () => { shut(); loadSources().catch(() => {}).then(after); };
+    box.append(el('div', { className: 'row' }, el('span', { className: 'gap' }), ok)); ok.focus();
+  };
+  bin.onclick = () => go('bin'); forever.onclick = () => go('forever');
+  fresh(); dlg.classList.add('open'); document.addEventListener('keydown', esc, true); cancel.focus();
+}
+
+async function loadStats() {
+  const s = await api('/api/summary'); gen = s.gen;
+  $('#stats').textContent = `${plural(s.photos, 'photo')} scanned · ${plural(s.faces, 'face')} · ${plural(s.people, 'group')} (${s.named} named) · ${s.ungrouped.toLocaleString()} faces in no group`;
+}
+
+function personCard(p) {
+  const card = el('div', { className: 'card' + (picked.has(p.id) ? ' picked' : '') });
+  const box = el('input', { type: 'checkbox', className: 'pick', checked: picked.has(p.id), title: 'Pick to merge' });
+  box.setAttribute('aria-label', 'Pick ' + (p.name || 'unnamed group') + ' to merge');
+  box.onclick = (e) => { e.stopPropagation(); box.checked ? picked.add(p.id) : picked.delete(p.id); card.classList.toggle('picked', box.checked); updateMergeBar(); };
+  const img = el('img', { loading: 'lazy', src: thumb(p.cover), alt: '' });
+  const name = el('div', { className: 'name' + (p.name ? '' : ' unnamed'), textContent: p.name || 'No name yet' });
+  const count = el('div', { className: 'count', textContent: `${plural(p.count, 'face')} · ${plural(p.photos, 'photo')}` + (p.hidden ? ' · hidden' : '') });
+  card.append(box, img, el('div', { className: 'meta' }, name, count));
+  card.onclick = () => location.hash = '#/p/' + p.id;
+  return card;
+}
+
+function updateMergeBar() {
+  const d = $('#delBtn'); if (d) { const at = src() ? ' from ' + srcName() : ''; d.disabled = picked.size < 1; d.textContent = picked.size < 1 ? `Delete photos of picked groups${at}...` : `Delete photos of ${plural(picked.size, 'picked group')}${at}...`; }
+  const b = $('#mergeBtn'); if (!b) return;
+  b.disabled = picked.size < 2;
+  b.textContent = picked.size < 2 ? 'Merge picked' : `Merge ${picked.size} picked into one person`;
+}
+
+async function showPeople() {
+  await loadStats(); await loadPeople();
+  picked.forEach(id => { if (!people.some(p => p.id === id)) picked.delete(id); });
+  const q = $('#q').value.trim().toLowerCase(), minc = +$('#minc').value, hid = $('#showHidden').checked;
+  const visible = people.filter(p => p.count > 0 && (hid || !p.hidden) && (!q || p.name.toLowerCase().includes(q)));
+  const named = visible.filter(p => p.name).sort((a, b) => a.name.localeCompare(b.name));
+  const unnamed = visible.filter(p => !p.name && p.count >= minc && !q).sort((a, b) => b.count - a.count);
+  const smaller = visible.filter(p => !p.name && p.count < minc).length;
+  const view = $('#view'); view.textContent = '';
+  if (src()) view.append(filterNote());
+  picked.forEach(id => { if (!visible.some(p => p.id === id)) picked.delete(id); });
+  const tools = el('div', { className: 'tools' });
+  const merge = el('button', { id: 'mergeBtn', className: 'primary', disabled: true, textContent: 'Merge picked' });
+  merge.onclick = async () => { try { await api('/api/merge', { ids: [...picked] }); picked.clear(); toast('Merged'); showPeople(); } catch (e) { toast(e.message); } };
+  const clear = el('button', { textContent: 'Clear picks' }); clear.onclick = () => { picked.clear(); showPeople(); };
+  const rev = el('button', { textContent: 'Find the same person in different groups' }); rev.onclick = () => location.hash = '#/review';
+  const del = el('button', { id: 'delBtn', className: 'danger', disabled: true, textContent: 'Delete photos of picked groups...' });
+  del.onclick = () => askDelete(src() ? { persons: [...picked], src: src() } : { persons: [...picked] }, () => { picked.clear(); showPeople(); });
+  tools.append(rev, merge, del, clear, el('span', { className: 'hint', textContent: 'Click a group to name it. Tick two or more groups that show the same person, then merge. Tick groups you do not want, then delete their photos.' }));
+  view.append(tools);
+  if (named.length) { view.append(el('h2', { textContent: `People you named (${named.length})` })); const g = el('div', { className: 'grid' }); named.forEach(p => g.append(personCard(p))); view.append(g); }
+  if (!q) {
+    view.append(el('h2', { textContent: `Groups waiting for a name (${unnamed.length})` + (smaller ? ` · ${smaller} smaller groups not shown` : '') }));
+    if (unnamed.length) { const g = el('div', { className: 'grid' }); unnamed.forEach(p => g.append(personCard(p))); view.append(g); }
+    else view.append(el('div', { className: 'empty', textContent: 'No groups to show. Lower "At least" or scan more photos.' }));
+    const u = el('button', { textContent: `Faces in no group (${ungrouped.toLocaleString()})` }); u.style.marginTop = '22px'; u.onclick = () => location.hash = '#/p/0';
+    view.append(u);
+  } else if (!named.length) view.append(el('div', { className: 'empty', textContent: 'No person with that name.' }));
+  updateMergeBar();
+}
+
+let current = { id: 0, faces: [], total: 0 }, pickFaces = new Set(), selecting = false, lbIndex = -1;
+
+async function showPerson(id) {
+  pickFaces.clear(); selecting = false;
+  await loadStats(); await loadPeople();
+  const p = await api(`/api/person?id=${id}&offset=0&limit=400` + srcQ());
+  const reload = () => { if (id === 0 || people.some(x => x.id === id)) showPerson(id); else location.hash = '#/'; };
+  const afterDelete = async () => { await loadPeople().catch(() => {}); reload(); };
+  current = { id, faces: p.faces, total: p.count };
+  const view = $('#view'); view.textContent = '';
+  if (src()) view.append(filterNote());
+  const bar = el('div', { className: 'bar' });
+  const back = el('button', { textContent: 'All people' }); back.onclick = () => location.hash = '#/';
+  bar.append(back);
+  if (id === 0) {
+    bar.append(el('span', { className: 'title', textContent: 'Faces in no group' }));
+  } else {
+    const name = el('input', { type: 'text', value: p.name, placeholder: 'Type a name' }); name.setAttribute('aria-label', 'Name of this person'); name.style.fontSize = '18px'; name.style.minWidth = '240px';
+    const save = el('button', { className: 'primary', textContent: 'Save name' });
+    const nameWrap = nameBox(name, { skip: id });
+    const doSave = async () => { try { const r = await api('/api/rename', { id, name: name.value }); toast(r.id !== id ? 'Joined the person who already has that name' : 'Saved'); if (r.id !== id) location.hash = '#/p/' + r.id; else loadStats(); } catch (e) { toast(e.message); } };
+    save.onclick = doSave; name.onkeydown = (e) => { if (e.key === 'Enter') doSave(); };
+    const hide = el('button', { textContent: p.hidden ? 'Unhide' : 'Hide this group' });
+    hide.onclick = async () => { await api('/api/hide', { id, hidden: !p.hidden }); toast(p.hidden ? 'Shown again' : 'Hidden'); location.hash = '#/'; };
+    const delAll = el('button', { className: 'danger', textContent: src() ? `Delete photos of this group from ${srcName()}...` : 'Delete all photos of this group...', disabled: !p.count });
+    delAll.onclick = () => askDelete(src() ? { persons: [id], src: src() } : { persons: [id] }, afterDelete);
+    bar.append(nameWrap, save, hide, delAll);
+  }
+  bar.append(el('span', { className: 'sub', textContent: `${plural(p.count, 'face')} in ${plural(p.photos, 'photo')}` + (src() ? ` from ${srcName()} (${p.total.toLocaleString()} everywhere)` : '') }));
+  view.append(bar);
+  const tools = el('div', { className: 'tools' });
+  const sel = el('button', { textContent: 'Pick faces' });
+  const out = el('button', { className: 'danger', textContent: 'Not this person', disabled: true });
+  const to = el('input', { type: 'text', placeholder: 'Move picked to (name)' }); to.setAttribute('aria-label', 'Move picked faces to this name');
+  const toWrap = nameBox(to, { emptyText: 'No saved name like that. Move will make a new person with this name.' });
+  const mv = el('button', { textContent: 'Move', disabled: true });
+  const delPicked = el('button', { className: 'danger', textContent: 'Delete picked photos...', disabled: true });
+  delPicked.onclick = () => askDelete({ faces: [...pickFaces] }, afterDelete);
+  const hint = el('span', { className: 'hint', textContent: 'Click a face to see the whole photo.' });
+  const refresh = () => { out.disabled = mv.disabled = delPicked.disabled = pickFaces.size === 0; sel.textContent = selecting ? `Done picking (${pickFaces.size})` : 'Pick faces'; hint.textContent = selecting ? 'Click faces to pick them. Then move them to a name, take them out of this group, or delete their photos.' : 'Click a face to see the whole photo.'; };
+  sel.onclick = () => { selecting = !selecting; if (!selecting) { pickFaces.clear(); document.querySelectorAll('.face.picked').forEach(f => f.classList.remove('picked')); } refresh(); };
+  out.onclick = async () => { try { await api('/api/move', { faces: [...pickFaces], to: 0 }); toast('Removed from this person'); await loadPeople(); reload(); } catch (e) { toast(e.message); } };
+  mv.onclick = async () => { if (!to.value.trim()) return toast('Type a name first'); try { await api('/api/move', { faces: [...pickFaces], name: to.value }); toast('Moved to ' + to.value.trim()); await loadPeople(); reload(); } catch (e) { toast(e.message); } };
+  to.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !mv.disabled) mv.click(); });
+  if (id !== 0) tools.append(sel, out, toWrap, mv, delPicked, hint); else tools.append(sel, toWrap, mv, delPicked, hint);
+  view.append(tools);
+  if (id !== 0) {
+    const sim = await api(`/api/similar?id=${id}&limit=8`);
+    if (sim.similar.length) {
+      view.append(el('h2', { textContent: 'Might be the same person (most alike first)' }));
+      const row = el('div', { className: 'alike' });
+      sim.similar.forEach(o => {
+        const card = el('div', { className: 'card' });
+        const img = el('img', { loading: 'lazy', src: thumb(o.faces[0]), alt: '' }); img.style.cursor = 'pointer'; img.onclick = () => location.hash = '#/p/' + o.id;
+        const yes = el('button', { className: 'primary', textContent: 'Same: merge here' });
+        yes.onclick = async () => { try { await api('/api/merge', { ids: p.name || !o.name ? [id, o.id] : [o.id, id] }); toast('Merged'); await loadPeople(); const still = people.some(x => x.id === id); if (still) showPerson(id); else location.hash = '#/p/' + o.id; } catch (e) { toast(e.message); } };
+        const no = el('button', { textContent: 'Different' });
+        no.onclick = async () => { await api('/api/reject', { a: id, b: o.id }); card.remove(); };
+        card.append(img, el('div', { className: 'meta' }, el('div', { className: 'name' + (o.name ? '' : ' unnamed'), textContent: o.name || 'No name yet' }), el('div', { className: 'count', textContent: `${plural(o.count, 'face')} · ${Math.round(o.score * 100)}% alike` }), yes, no));
+        row.append(card);
+      });
+      view.append(row);
+      view.append(el('h2', { textContent: 'Faces in this group' }));
+    }
+  }
+  const grid = el('div', { className: 'faces' }); view.append(grid);
+  const addFaces = (list, start) => list.forEach((f, i) => {
+    const d = el('div', { className: 'face' }, el('img', { loading: 'lazy', src: thumb(f.id), alt: '' }));
+    d.onclick = () => { if (selecting) { pickFaces.has(f.id) ? pickFaces.delete(f.id) : pickFaces.add(f.id); d.classList.toggle('picked'); refresh(); } else openLightbox(start + i); };
+    grid.append(d);
+  });
+  addFaces(p.faces, 0);
+  if (p.count > p.faces.length) {
+    const more = el('button', { textContent: 'Show more faces' }); more.style.marginTop = '16px';
+    more.onclick = async () => { const n = await api(`/api/person?id=${id}&offset=${current.faces.length}&limit=400` + srcQ()); const start = current.faces.length; current.faces.push(...n.faces); addFaces(n.faces, start); if (current.faces.length >= p.count) more.remove(); };
+    view.append(more);
+  }
+  if (!p.count) view.append(el('div', { className: 'empty', textContent: src() && p.total ? `No photos of this group in ${srcName()}.` : 'Nothing here.' }));
+}
+
+async function openLightbox(i) {
+  lbIndex = i; const f = current.faces[i]; if (!f) return;
+  const info = await api('/api/face?id=' + f.id);
+  $('#lbImg').src = `/photo?id=${f.photo}&v=${gen}`; $('#lbPath').textContent = info.path;
+  $('#lightbox').classList.add('open'); $('#lbReveal').onclick = () => api('/api/reveal', { photo: f.photo }).catch(e => toast(e.message));
+}
+const closeLightbox = () => { $('#lightbox').classList.remove('open'); $('#lbImg').src = ''; };
+$('#lbClose').onclick = closeLightbox;
+$('#lbPrev').onclick = () => openLightbox(Math.max(0, lbIndex - 1));
+$('#lbNext').onclick = () => openLightbox(Math.min(current.faces.length - 1, lbIndex + 1));
+$('#lbImg').onerror = () => { if ($('#lightbox').classList.contains('open')) $('#lbPath').textContent += '  (photo not reachable: is the drive plugged in?)'; };
+document.onkeydown = (e) => { if (!$('#lightbox').classList.contains('open') || $('#dlg').classList.contains('open')) return; if (e.key === 'Escape') closeLightbox(); if (e.key === 'ArrowLeft') $('#lbPrev').click(); if (e.key === 'ArrowRight') $('#lbNext').click(); };
+
+async function showReview() {
+  const view = $('#view'); view.textContent = '';
+  const bar = el('div', { className: 'bar' });
+  const back = el('button', { textContent: 'All people' }); back.onclick = () => location.hash = '#/';
+  bar.append(back, el('span', { className: 'title', textContent: 'Same person?' }));
+  view.append(bar);
+  const data = await api('/api/suggest?limit=40&min=' + $('#minc').value);
+  const hint = el('div', { className: 'tools' }, el('span', { className: 'hint', textContent: 'The most alike pairs of groups come first. When the pairs stop being the same person, you are done. The right-hand group joins the left-hand one. Keyboard: S = same, D = different, for the outlined pair.' }));
+  view.append(hint);
+  if (!data.pairs.length) { view.append(el('div', { className: 'empty', textContent: 'No more look-alike groups. Lower "At least" at the top to include smaller groups.' })); return; }
+  const list = el('div'); view.append(list);
+  const side = (g) => {
+    const d = el('div', { className: 'side' });
+    const a = el('a', { href: '#/p/' + g.id, textContent: g.name || 'No name yet' });
+    d.append(el('h3', {}, a, el('span', { textContent: ' · ' + plural(g.count, 'face') })));
+    const strip = el('div', { className: 'strip' }); g.faces.forEach(f => strip.append(el('img', { loading: 'lazy', src: thumb(f), alt: '' }))); d.append(strip);
+    return d;
+  };
+  const gone = new Set();
+  const markCurrent = () => { list.querySelectorAll('.pair.current').forEach(x => x.classList.remove('current')); const first = list.querySelector('.pair'); if (first) first.classList.add('current'); else showReview(); };
+  data.pairs.forEach(pr => {
+    const card = el('div', { className: 'pair' });
+    const yes = el('button', { className: 'primary', textContent: 'Same person: merge' });
+    const no = el('button', { textContent: 'Different people' });
+    const done = () => { card.remove(); markCurrent(); loadStats(); };
+    yes.onclick = async () => {
+      if (gone.has(pr.a.id) || gone.has(pr.b.id)) { toast('One of these was already merged; refreshing'); return showReview(); }
+      if (pr.a.name && pr.b.name && !confirm(`Both have names. "${pr.b.name}" will be merged into "${pr.a.name}". Continue?`)) return;
+      try { await api('/api/merge', { ids: [pr.a.id, pr.b.id] }); gone.add(pr.b.id); toast('Merged'); done(); } catch (e) { toast(e.message); }
+    };
+    no.onclick = async () => { try { await api('/api/reject', { a: pr.a.id, b: pr.b.id }); done(); } catch (e) { toast(e.message); } };
+    card.yes = yes; card.no = no;
+    card.append(side(pr.a), el('div', { className: 'mid' }, el('div', { className: 'score', textContent: Math.round(pr.score * 100) + '% alike' }), yes, no), side(pr.b));
+    list.append(card);
+  });
+  markCurrent();
+}
+document.addEventListener('keydown', (e) => {
+  if (!location.hash.startsWith('#/review') || $('#dlg').classList.contains('open') || e.target.tagName === 'INPUT' || e.ctrlKey || e.metaKey || e.altKey) return;
+  const cur = document.querySelector('.pair.current'); if (!cur) return;
+  if (e.key === 's' || e.key === 'S') cur.yes.click();
+  if (e.key === 'd' || e.key === 'D') cur.no.click();
+});
+
+function route() {
+  closeLightbox();
+  const m = location.hash.match(/^#\/p\/(\d+)/);
+  loadStats().then(() => m ? showPerson(+m[1]) : location.hash.startsWith('#/review') ? showReview() : showPeople()).catch(e => { $('#view').textContent = 'Could not load: ' + e.message; });
+}
+window.onhashchange = route;
+$('#src').addEventListener('change', () => { localStorage.setItem('fg.src', src()); picked.clear(); route(); });
+['q', 'minc', 'showHidden'].forEach(id => $('#' + id).addEventListener('input', () => { if (location.hash.startsWith('#/review')) showReview(); else if (!location.hash.startsWith('#/p/')) showPeople(); }));
+loadSources().catch(() => {}).then(route);
+</script>
+</body>
+</html>

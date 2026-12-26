@@ -1,0 +1,26 @@
+// The real Windows Recycle Bin, reached through the small C file in native/recycle.c.
+namespace facegrouper
+
+// Each call sets up and tears down what it needs itself, so it may be called from any thread.
+shareable extern service Shell {
+    fn fg_recycle(list: [u16]) -> i32 = "fg_recycle";
+    fn fg_shortcut(place: i32, name: [u16], target: [u16], dir: [u16]) -> i32 = "fg_shortcut";
+}
+
+pub layer RecycleBin.Windows: RecycleBin needs { Shell } {
+    fn send(paths: Vec<str>) {
+        let at: u64 = 0
+        while at < paths.len() {
+            // the list Windows wants: each path ends with a zero, the whole list with one more
+            let list: Vec<u16> = []
+            let end = std.num.min(at + 100, paths.len())
+            for i in at..end {
+                std.utf16.utf8_to_utf16_into(paths[i], mut list)
+                list.push(0)
+            }
+            list.push(0)
+            let _ = Shell.fg_recycle(list)
+            at = end
+        }
+    }
+}

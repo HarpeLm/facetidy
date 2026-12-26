@@ -1,0 +1,880 @@
+// The People page: a small web server on this computer only (127.0.0.1).
+// It serves the page, the face pictures, the original photos and videos, and saves the names you give.
+namespace facegrouper
+
+/// `ffmpeg`: 0 = not asked yet, 1 = there, 2 = missing. `home` is the user's own folder (C:\\Users\\name).
+pub struct State { data: str, ui: str, port: u16, db: Db, people: People, engine: str, home: str, scan: ScanJob, ffmpeg: u8, edit: EditSession, clip: ClipJob }
+
+const BUSY: str = "A scan is running. Wait until it has finished, or stop it first."
+
+const STALE: str = "This page is out of date. Reload it (F5) and try again."
+/// How much of a video is sent per request; the browser asks for the next piece itself.
+const VIDEO_PIECE: u64 = 4194304
+
+@derive(std.Json) priv struct ErrBody { error: str }
+@derive(std.Json) priv struct IdOut { id: u32 }
+@derive(std.Json) priv struct OkOut { ok: bool }
+@derive(std.Json) priv struct Summary { photos: u64, videos: u64, photos_with_faces: u64, faces: u64, people: u64, named: u64, grouped: u64, ungrouped: u64, threshold: f32, gen: u64 }
+@derive(std.Json) priv struct PersonRow { id: u32, name: str, hidden: bool, count: u64, total: u64, photos: u64, cover: u32 }
+@derive(std.Json) priv struct PeopleList { people: Vec<PersonRow>, ungrouped: u64 }
+@derive(std.Json) priv struct SourceRow { src: str, label: str, level: u64, faces: u64, photos: u64 }
+@derive(std.Json) priv struct Sources { sources: Vec<SourceRow> }
+@derive(std.Json) priv struct FaceRef { id: u32, photo: u32, video: bool }
+@derive(std.Json) priv struct PersonPage { id: u32, name: str, hidden: bool, count: u64, total: u64, photos: u64, faces: Vec<FaceRef> }
+@derive(std.Json) priv struct Brief { id: u32, name: str, count: u64, faces: Vec<u32>, score: f32 }
+@derive(std.Json) priv struct Pair { score: f32, a: Brief, b: Brief }
+@derive(std.Json) priv struct Suggest { pairs: Vec<Pair>, total: u64 }
+@derive(std.Json) priv struct Similar { similar: Vec<Brief> }
+@derive(std.Json) priv struct FaceInfo { photo: u32, path: str, name: str, w: u32, h: u32, rect: Vec<f32>, person: u32, video: bool, playable: bool, seconds: f32, frames: u32, at: f32 }
+@derive(std.Json) priv struct Regrouped { groups: u64, grouped: u64, ungrouped: u64 }
+@derive(std.Json) priv struct SortRoot { root: str, files: u64, exists: bool }
+@derive(std.Json) priv struct SortOut { root: str, to_move: u64, folders: u64, in_place: u64, missing: u64, elsewhere: u64, videos: u64, moved: u64, failed: u64, why_failed: Vec<Failed>, rows: Vec<FolderCount>, more_rows: u64, list: str, emptied: u64, gen: u64 }
+@derive(std.Json) priv struct SortLast { list: str, files: u64, emptied: u64, sample: Vec<str>, roots: Vec<SortRoot>, named: u64, gen: u64 }
+@derive(std.Json) priv struct PutBackOut { back: u64, not_there: u64, blocked: u64, gen: u64 }
+@derive(std.Json) priv struct RemovedOut { removed: u64, gen: u64 }
+@derive(std.Json) priv struct Deleted { deleted: u64, already_gone: u64, failed_count: u64, failed: Vec<Failed>, gen: u64 }
+
+/// Everything a page action may send. Each action reads the fields it needs.
+@derive(std.Json)
+priv struct Body {
+    id: Option<u32>, name: Option<str>, ids: Option<Vec<u32>>, faces: Option<Vec<u32>>, to: Option<u32>,
+    a: Option<u32>, b: Option<u32>, hidden: Option<bool>, threshold: Option<f32>, merge: Option<f32>,
+    photo: Option<u32>, persons: Option<Vec<u32>>, src: Option<str>, mode: Option<str>,
+    include_shared: Option<bool>, expect: Option<u64>, gen: Option<u64>,
+    roots: Option<Vec<str>>, photos: Option<bool>, videos: Option<bool>, root: Option<str>, list: Option<str>,
+    look: Option<Look>, cropped: Option<bool>, start: Option<f32>, end: Option<f32>, exact: Option<bool>, mute: Option<bool>, at: Option<f32>,
+}
+
+priv fn json<T: std.Json>(value: T) -> http.Response {
+    http.Response.json(200, value).with_header("Cache-Control", "no-store")
+}
+
+priv fn problem(code: u16, msg: str) -> http.Response {
+    http.Response.json(code, ErrBody { error: msg.clone() })
+}
+
+priv fn path_of(db: Db, face: u64) -> view str from { db } {
+    db.photos[db.faces[face].photo.to_u64()].path
+}
+
+/// How clear a face is: big and confidently detected.
+priv fn clarity(f: Face) -> f32 {
+    f.score * std.f32.min(std.f32.min(f.w, f.h), 400.0)
+}
+
+/// The clearest face of a group.
+priv fn cover(db: Db, faces: [u32]) -> u32 {
+    let best = faces[0]
+    let best_q: f32 = -1.0
+    for f in faces {
+        let q = clarity(db.faces[f.to_u64()])
+        if q > best_q {
+            best_q = q
+            best = f
+        }
+    }
+    best
+}
+
+/// The clearest faces of a group, best first.
+priv fn best_faces(db: Db, faces: [u32], n: u64) -> Vec<u32> {
+    let v: Vec<u32> = []
+    for f in faces { v.push(f) }
+    v.sort_by { a, b =>
+        let qa = clarity(db.faces[a.to_u64()])
+        let qb = clarity(db.faces[b.to_u64()])
+        if qa != qb { desc(qa, qb) } else { a.cmp(b) }
+    }
+    if v.len() > n { v.truncate(n) }
+    v
+}
+
+priv fn name_of(people: People, id: u32) -> str {
+    if people.persons.get_view(id) is .Some(p) { p.name.clone() } else { "" }
+}
+
+priv fn brief(db: Db, people: People, id: u32, faces: [u32], score: f32) -> Brief {
+    Brief { id, name: name_of(people, id), count: faces.len(), faces: best_faces(db, faces, 6), score }
+}
+
+priv fn summary(s: State) -> Summary {
+    let grouped: u64 = 0
+    for a in s.people.assign {
+        if a != 0 { grouped += 1 }
+    }
+    let with_faces: Set<u32> = Set.new()
+    for f in s.db.faces { let _ = with_faces.insert(f.photo) }
+    let named: u64 = 0
+    for id in s.people.sorted_ids() {
+        if s.people.is_named(id) { named += 1 }
+    }
+    let videos: u64 = 0
+    for p in s.db.photos {
+        if p.video { videos += 1 }
+    }
+    Summary {
+        photos: s.db.photos.len(), videos, photos_with_faces: with_faces.len(), faces: s.db.faces.len(),
+        people: s.people.persons.len(), named, grouped, ungrouped: s.db.faces.len() - grouped,
+        threshold: s.people.threshold, gen: s.db.file_len,
+    }
+}
+
+priv fn list_people(s: State, src: str) -> PeopleList {
+    let members = Members.of(s.people.assign)
+    let out = PeopleList { people: [], ungrouped: 0 }
+    for id in s.people.sorted_ids() {
+        let .Some(k) = members.slot.lookup(id) else { continue }
+        let .Some(p) = s.people.persons.get_view(id) else { continue }
+        let all = members.lists[k]
+        // "count" and "photos" are for the place the page is filtered to; "total" is everywhere.
+        let here_faces: Vec<u32> = []
+        let photos: Set<u32> = Set.new()
+        for f in all {
+            if in_src(path_of(s.db, f.to_u64()), src) {
+                here_faces.push(f)
+                let _ = photos.insert(s.db.faces[f.to_u64()].photo)
+            }
+        }
+        let front = if here_faces.is_empty() { cover(s.db, all) } else { cover(s.db, here_faces) }
+        out.people.push(PersonRow { id, name: p.name.clone(), hidden: p.hidden, count: here_faces.len(), total: all.len(), photos: photos.len(), cover: front })
+    }
+    if members.slot.lookup(0) is .Some(k) {
+        for f in members.lists[k] {
+            if in_src(path_of(s.db, f.to_u64()), src) { out.ungrouped += 1 }
+        }
+    }
+    out
+}
+
+priv fn person_page(s: State, id: u32, offset: u64, limit: u64, src: str) -> PersonPage {
+    let faces: Vec<u32> = []
+    let everywhere: u64 = 0
+    for i in 0..s.people.assign.len() {
+        if s.people.assign[i] == id {
+            everywhere += 1
+            if in_src(path_of(s.db, i), src) { faces.push(i.to_u32()) }
+        }
+    }
+    // Clearest faces first.
+    faces.sort_by { a, b =>
+        let fa = s.db.faces[a.to_u64()]
+        let fb = s.db.faces[b.to_u64()]
+        let qa = fa.score * std.f32.min(fa.w, 400.0)
+        let qb = fb.score * std.f32.min(fb.w, 400.0)
+        if qa != qb { desc(qa, qb) } else { a.cmp(b) }
+    }
+    let photos: Set<u32> = Set.new()
+    for f in faces { let _ = photos.insert(s.db.faces[f.to_u64()].photo) }
+    let page: Vec<FaceRef> = []
+    let i = offset
+    while i < faces.len() && i < offset + limit {
+        let photo = s.db.faces[faces[i].to_u64()].photo
+        page.push(FaceRef { id: faces[i], photo, video: s.db.photos[photo.to_u64()].video })
+        i += 1
+    }
+    let hidden = if s.people.persons.get_view(id) is .Some(p) { p.hidden } else { false }
+    PersonPage { id, name: name_of(s.people, id), hidden, count: faces.len(), total: everywhere, photos: photos.len(), faces: move page }
+}
+
+/// The places photos come from: each drive, and under it the top folders that hold at least 10 faces.
+priv fn sources(s: State) -> Sources {
+    let drives: Vec<str> = []
+    let folders: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    let photo_done: Set<u32> = Set.new()
+    for f in s.db.faces {
+        if !photo_done.insert(f.photo) { continue }
+        let path = s.db.photos[f.photo.to_u64()].path
+        let parts = path_parts(path)
+        if parts.len() < 2 { continue }
+        let drive = "${parts[0]}\\"
+        let top = "${top_folder(path)}\\"
+        if seen.insert(lower(drive)) { drives.push(drive.clone()) }
+        if lower(top) != lower(drive) && seen.insert(lower(top)) { folders.push(top) }
+    }
+    drives.sort_by { a, b => std.text.cmp(lower(a), lower(b)) }
+    // faces and photos of every place, counted in one pass
+    let places: Vec<str> = []
+    for d in drives { places.push(d.clone()) }
+    for f in folders { places.push(f.clone()) }
+    let faces_in = Vec.filled<u64>(places.len(), 0)
+    let photos_in = Vec.filled<u64>(places.len(), 0)
+    let last_photo = Vec.filled<u64>(places.len(), std.u64.MAX)
+    for f in s.db.faces {
+        let path = s.db.photos[f.photo.to_u64()].path
+        for k in 0..places.len() {
+            if in_src(path, places[k]) {
+                faces_in[k] += 1
+                if last_photo[k] != f.photo.to_u64() {
+                    last_photo[k] = f.photo.to_u64()
+                    photos_in[k] += 1
+                }
+            }
+        }
+    }
+    let out = Sources { sources: [] }
+    for di in 0..drives.len() {
+        let d = drives[di]
+        out.sources.push(SourceRow { src: d.clone(), label: d.clone(), level: 0, faces: faces_in[di], photos: photos_in[di] })
+        let inside: Vec<u64> = []
+        for fi in 0..folders.len() {
+            let k = drives.len() + fi
+            if in_src(folders[fi], d) && faces_in[k] >= 10 { inside.push(k) }
+        }
+        inside.sort_by { a, b => if faces_in[a] != faces_in[b] { faces_in[b].cmp(faces_in[a]) } else { a.cmp(b) } }
+        for k in inside {
+            let label = std.text.strip_suffix(places[k], "\\") ?? places[k].clone()
+            out.sources.push(SourceRow { src: places[k].clone(), label, level: 1, faces: faces_in[k], photos: photos_in[k] })
+        }
+    }
+    out
+}
+
+priv struct Group { id: u32, slot: u64, sum: Vec<f32>, n: f32, named: bool }
+
+priv fn pair_key(a: u32, b: u32) -> (u32, u32) {
+    if a < b { (a, b) } else { (b, a) }
+}
+
+priv fn is_rejected(people: People, a: u32, b: u32) -> bool {
+    let key = pair_key(a, b)
+    for r in people.rejected {
+        if r.0 == key.0 && r.1 == key.1 { return true }
+    }
+    false
+}
+
+priv struct Scored { v: f32, i: u64, j: u64 }
+
+/// Pairs of groups whose faces look most alike on average: likely one person split in two.
+priv fn suggest(s: State, limit: u64, min_faces: u64) -> Suggest {
+    let members = Members.of(s.people.assign)
+    let groups: Vec<Group> = []
+    for id in s.people.sorted_ids() {
+        let .Some(p) = s.people.persons.get_view(id) else { continue }
+        if p.hidden { continue }
+        let .Some(k) = members.slot.lookup(id) else { continue }
+        if members.lists[k].len() < min_faces { continue }
+        groups.push(Group { id, slot: k, sum: sum_of(s.db, members.lists[k]), n: members.lists[k].len().to_f32(), named: !p.name.trim().is_empty() })
+    }
+    let pairs: Vec<Scored> = []
+    for i in 0..groups.len() {
+        for j in (i + 1)..groups.len() {
+            let v = dot(groups[i].sum, groups[j].sum) / (groups[i].n * groups[j].n)
+            if v >= 0.20 && !is_rejected(s.people, groups[i].id, groups[j].id) { pairs.push(Scored { v, i, j }) }
+        }
+    }
+    pairs.sort_by { a, b => if a.v != b.v { desc(a.v, b.v) } else if a.i != b.i { a.i.cmp(b.i) } else { a.j.cmp(b.j) } }
+    let out = Suggest { pairs: [], total: pairs.len() }
+    for k in 0..pairs.len() {
+        if k >= limit { break }
+        // the bigger (or named) group first: the other one is merged into it
+        let first = pairs[k].i
+        let second = pairs[k].j
+        if (groups[second].named && !groups[first].named) || (groups[first].named == groups[second].named && groups[second].n > groups[first].n) {
+            first = pairs[k].j
+            second = pairs[k].i
+        }
+        out.pairs.push(Pair {
+            score: pairs[k].v,
+            a: brief(s.db, s.people, groups[first].id, members.lists[groups[first].slot], 0.0),
+            b: brief(s.db, s.people, groups[second].id, members.lists[groups[second].slot], 0.0),
+        })
+    }
+    out
+}
+
+/// The groups most like one person.
+priv fn similar(s: State, id: u32, limit: u64) -> Similar {
+    let out = Similar { similar: [] }
+    let members = Members.of(s.people.assign)
+    if id == 0 { return out }
+    let .Some(mine) = members.slot.lookup(id) else { return out }
+    let my_sum = sum_of(s.db, members.lists[mine])
+    let my_n = members.lists[mine].len().to_f32()
+    let found: Vec<Scored> = []
+    for other in s.people.sorted_ids() {
+        if other == id || is_rejected(s.people, id, other) { continue }
+        let .Some(p) = s.people.persons.get_view(other) else { continue }
+        if p.hidden { continue }
+        let .Some(k) = members.slot.lookup(other) else { continue }
+        let v = dot(my_sum, sum_of(s.db, members.lists[k])) / (my_n * members.lists[k].len().to_f32())
+        if v >= 0.20 { found.push(Scored { v, i: other.to_u64(), j: k }) }
+    }
+    found.sort_by { a, b => if a.v != b.v { desc(a.v, b.v) } else { a.i.cmp(b.i) } }
+    for k in 0..found.len() {
+        if k >= limit { break }
+        out.similar.push(brief(s.db, s.people, found[k].i.to_u32(), members.lists[found[k].j], found[k].v))
+    }
+    out
+}
+
+/// What kind of file this is, as the browser needs to hear it.
+pub fn content_type(path: str) -> str {
+    let ext = extension(path)
+    match ext {
+        "png" => "image/png",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        "tif" | "tiff" => "image/tiff",
+        "heic" | "heif" => "image/heic",
+        "mp4" | "m4v" | "mov" => "video/mp4",
+        "webm" => "video/webm",
+        "mkv" => "video/x-matroska",
+        "3gp" | "3g2" => "video/3gpp",
+        "avi" | "wmv" | "mpg" | "mpeg" | "mts" | "m2ts" | "flv" | "vob" => "application/octet-stream",
+        _ => "image/jpeg",
+    }
+}
+
+/// Can a browser play this video file itself?
+priv fn playable(path: str) -> bool {
+    let ext = extension(path)
+    ext == "mp4" || ext == "m4v" || ext == "mov" || ext == "webm" || ext == "mkv" || ext == "3gp"
+}
+
+priv fn read_piece(path: str, at: u64, len: u64) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.read_exact_at(fd, at, len)?
+}
+
+priv fn thumb(s: State, q: [u8]) -> http.Response needs { std.sys.Fs } {
+    let .Some(id) = query_u64(q, "id") else { return problem(404, "no such face") }
+    if id >= s.db.faces.len() { return problem(404, "no such face") }
+    let f = s.db.faces[id]
+    let got = try read_piece(thumbs_path(s.data), f.thumb_at, f.thumb_len)
+    if got is .Ok(bytes) {
+        http.Response.bytes(200, move bytes).with_content_type("image/jpeg").with_header("Cache-Control", "max-age=86400")
+    } else {
+        problem(500, "face picture could not be read")
+    }
+}
+
+/// `bytes=100-` or `bytes=100-200` from the browser: where to start, and where to stop if it said so.
+priv fn parse_range(range: str) -> (u64, u64) {
+    let b: [u8] = range
+    if !range.starts_with("bytes=") { return (0, std.u64.MAX) }
+    let dash = std.bytes.find_byte(b, 6, b.len(), '-')
+    let start: Option<u64> = try std.num.parse_u64(std.text.from_utf8_lossy(b[6..dash]))
+    let end: Option<u64> = if dash + 1 < b.len() { try std.num.parse_u64(std.text.from_utf8_lossy(b[dash + 1..b.len()])) } else { .None }
+    (start ?? 0, end ?? std.u64.MAX)
+}
+
+priv fn photo(s: State, q: [u8], range: str) -> http.Response needs { std.sys.Fs } {
+    let unreachable = "the file is not reachable (is the drive plugged in?)"
+    let .Some(id) = query_u64(q, "id") else { return problem(404, "no such photo") }
+    if id >= s.db.photos.len() { return problem(404, "no such photo") }
+    let path = long_path(s.db.photos[id].path)
+    let kind = content_type(path)
+    if !s.db.photos[id].video && range.is_empty() {
+        let got = try std.sys.Fs.read(path)
+        if got is .Ok(bytes) {
+            return http.Response.bytes(200, move bytes).with_content_type(kind).with_header("Cache-Control", "max-age=3600")
+        }
+        return problem(404, unreachable)
+    }
+    // A video is sent piece by piece, so playing and jumping around work without reading it whole.
+    let st = try std.sys.Fs.stat(path)
+    let .Ok(info) = st else { return problem(404, unreachable) }
+    let size = info.len
+    let (start, wanted_end) = parse_range(range)
+    if size == 0 || start >= size || wanted_end < start {
+        return http.Response.status(416).with_header("Content-Range", "bytes */$size")
+    }
+    let last = std.num.min(std.num.min(wanted_end, size - 1), start + VIDEO_PIECE - 1)
+    let got = try read_piece(path, start, last - start + 1)
+    if got is .Ok(bytes) {
+        http.Response.bytes(206, move bytes).with_content_type(kind)
+            .with_header("Content-Range", "bytes $start-$last/$size")
+            .with_header("Accept-Ranges", "bytes")
+            .with_header("Cache-Control", "max-age=3600")
+    } else {
+        problem(404, unreachable)
+    }
+}
+
+priv fn face_info(s: State, q: [u8]) -> http.Response {
+    let .Some(id) = query_u64(q, "id") else { return problem(404, "no such face") }
+    if id >= s.db.faces.len() { return problem(404, "no such face") }
+    let f = s.db.faces[id]
+    let p = s.db.photos[f.photo.to_u64()]
+    json(FaceInfo {
+        photo: f.photo, path: p.path.clone(), name: split_name(p.path).1, w: p.w, h: p.h, rect: [f.x, f.y, f.w, f.h],
+        person: s.people.assign[id], video: p.video, playable: p.video && playable(p.path), seconds: p.seconds, frames: f.frames, at: f.at,
+    })
+}
+
+priv fn page(s: State) -> http.Response needs { std.sys.Fs } {
+    let got = try std.sys.Fs.read(s.ui)
+    if got is .Ok(bytes) {
+        http.Response.bytes(200, move bytes).with_content_type("text/html; charset=utf-8").with_header("Cache-Control", "no-store")
+    } else {
+        http.Response.text(500, "The page file is missing: ${s.ui}\n")
+    }
+}
+
+priv fn progress(s: State) -> http.Response needs { std.sys.Fs } {
+    let got = try std.sys.Fs.read(std.path.join(s.data, "progress.json"))
+    if got is .Ok(bytes) {
+        http.Response.bytes(200, move bytes).with_content_type("application/json").with_header("Cache-Control", "no-store")
+    } else {
+        http.Response.bytes(200, std.bytes.of_str("{}")).with_content_type("application/json")
+    }
+}
+
+/// Blank out the small face pictures of photos that were deleted, so nothing of them stays behind.
+priv fn wipe_thumbs(dir: str, regions: [(u64, u64)]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(thumbs_path(dir), std.sys.OpenHow.ReadWrite)?
+    defer std.sys.Fs.close_quiet(move fd)
+    for r in regions {
+        let zeros = Vec.filled<u8>(r.1, 0)
+        let _ = std.sys.Fs.write_at(fd, r.0, zeros)?
+    }
+}
+
+priv fn need(v: Option<u32>, what: str) -> u32 fails { Problem } {
+    if v is .Some(x) { x } else { fail Problem { why: "$what missing" } }
+}
+
+priv fn act(mut s: State, route: u32, b: Body) -> http.Response needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Stdio, std.tasks.Tasks, RecycleBin } fails { Problem, std.sys.IoError, std.json.Bad } {
+    // While the face engine writes to the index, nothing else may rewrite it.
+    if s.scan.running && (route == ROUTE_REGROUP || route == ROUTE_DELETE || route == ROUTE_SORT || route == ROUTE_SORT_UNDO || route == ROUTE_SCAN_START) {
+        fail Problem { why: BUSY }
+    }
+    match route {
+        ROUTE_RENAME => {
+            let id = need(b.id, "id")?
+            let name = (b.name ?? "").trim()
+            if !s.people.persons.contains(id) { fail Problem { why: "no such person" } }
+            // Giving a group the name of an existing person joins the two, as in Google Photos.
+            let other = s.people.find_by_name(name) ?? id
+            if other != id {
+                s.people.merge(id, other)
+            } else {
+                let hidden = if s.people.persons.get_view(id) is .Some(p) { p.hidden } else { false }
+                s.people.persons.insert(id, Person { name, hidden, locked: true })
+            }
+            s.people.save(s.data)?
+            json(IdOut { id: other })
+        }
+        ROUTE_MERGE => {
+            let list = b.ids ?? []
+            if list.len() < 2 { fail Problem { why: "pick at least two people" } }
+            // Keep the one that has a name, otherwise the first picked.
+            let target = list[0]
+            for id in list {
+                if s.people.is_named(id) {
+                    target = id
+                    break
+                }
+            }
+            for id in list {
+                if id != target && s.people.persons.contains(id) { s.people.merge(id, target) }
+            }
+            s.people.save(s.data)?
+            json(IdOut { id: target })
+        }
+        ROUTE_MOVE => {
+            let faces = b.faces ?? []
+            let name = (b.name ?? "").trim()
+            let target: u32 = b.to ?? 0
+            if !name.is_empty() {
+                if s.people.find_by_name(name) is .Some(found) {
+                    target = found
+                } else {
+                    target = s.people.new_person(name)
+                    s.people.lock(target)
+                }
+            }
+            if target != 0 && !s.people.persons.contains(target) { fail Problem { why: "no such person" } }
+            let touched: Set<u32> = Set.new()
+            for f in faces {
+                if f.to_u64() < s.people.assign.len() {
+                    let _ = touched.insert(s.people.assign[f.to_u64()])
+                    s.people.assign[f.to_u64()] = target
+                }
+            }
+            let _ = touched.insert(target)
+            for id in touched.items_view() { s.people.lock(id) }
+            s.people.drop_empty()
+            s.people.save(s.data)?
+            json(IdOut { id: target })
+        }
+        ROUTE_REJECT => {
+            let x = need(b.a, "a")?
+            let y = need(b.b, "b")?
+            if !is_rejected(s.people, x, y) { s.people.rejected.push(pair_key(x, y)) }
+            s.people.save(s.data)?
+            json(OkOut { ok: true })
+        }
+        ROUTE_HIDE => {
+            let id = need(b.id, "id")?
+            let .Some(p) = s.people.persons.lookup(id) else { fail Problem { why: "no such person" } }
+            s.people.persons.insert(id, Person { hidden: b.hidden ?? true, ..p })
+            s.people.save(s.data)?
+            json(OkOut { ok: true })
+        }
+        ROUTE_REGROUP => {
+            let thr = std.f32.clamp(b.threshold ?? 0.6, 0.3, 0.8)
+            let merge = std.f32.clamp(b.merge ?? 0.35, 0.2, 0.7)
+            let stats = regroup(s.db, mut s.people, thr, merge)
+            s.people.save(s.data)?
+            json(Regrouped { groups: stats.groups, grouped: stats.grouped, ungrouped: stats.ungrouped })
+        }
+        ROUTE_REVEAL => {
+            // Open Explorer with this file selected. Only files in the index can be shown.
+            let pid = need(b.photo, "photo")?.to_u64()
+            if pid >= s.db.photos.len() { fail Problem { why: "no such photo" } }
+            let cmd = std.sys.command("explorer.exe")
+            cmd.raw_win_args = .Some("/select,\"${s.db.photos[pid].path}\"")
+            cmd.stdout = std.sys.Stream.Null
+            cmd.stderr = std.sys.Stream.Null
+            let _ = std.sys.Process.run_status(cmd)?
+            json(OkOut { ok: true })
+        }
+        ROUTE_EDIT_OPEN => json(edit_open(mut s, need(b.photo, "photo")?)?),
+        ROUTE_EDIT_PREVIEW => {
+            let bmp = edit_preview(mut s, need(b.photo, "photo")?, b.look ?? plain_look(), b.cropped ?? true)?
+            http.Response.bytes(200, move bmp).with_content_type("image/bmp").with_header("Cache-Control", "no-store")
+        }
+        ROUTE_EDIT_SAVE => json(edit_save(mut s, need(b.photo, "photo")?, b.look ?? plain_look())?),
+        ROUTE_CLIP_START => {
+            clip_start(mut s, need(b.photo, "photo")?, b.start ?? 0.0, b.end ?? 0.0, b.exact ?? false, b.mute ?? false)?
+            json(clip_view(mut s))
+        }
+        ROUTE_CLIP_STOP => {
+            clip_stop(mut s)
+            json(clip_view(mut s))
+        }
+        ROUTE_CLIP_FRAME => json(clip_frame(mut s, need(b.photo, "photo")?, b.at ?? 0.0)?),
+        ROUTE_REVEAL_PATH => {
+            // Open Explorer with a file the editors have just saved selected (only that: the folder of an indexed file).
+            let path = b.name ?? ""
+            let (folder, _name) = split_name(path)
+            let known = s.db.photos.any({ p => lower(split_name(p.path).0) == lower(folder) })
+            if !known || path.contains("\"") || !exists(long_path(path)) { fail Problem { why: "That file is not there." } }
+            let cmd = std.sys.command("explorer.exe")
+            cmd.raw_win_args = .Some("/select,\"$path\"")
+            cmd.stdout = std.sys.Stream.Null
+            cmd.stderr = std.sys.Stream.Null
+            let _ = std.sys.Process.run_status(cmd)?
+            json(OkOut { ok: true })
+        }
+        ROUTE_DELETE_PREVIEW => {
+            let plan = plan_delete(s.db, s.people, b.persons ?? [], b.faces ?? [], b.src ?? "")?
+            json(preview_delete(s.db, plan))
+        }
+        ROUTE_DELETE => {
+            let mode = match b.mode ?? "" {
+                "bin" => DeleteMode.Bin,
+                "forever" => DeleteMode.Forever,
+                _ => fail Problem { why: "say how to delete: bin or forever" },
+            }
+            if (b.gen ?? std.u64.MAX) != s.db.file_len { fail Problem { why: STALE } }
+            let on_disk = std.sys.Fs.stat(faces_path(s.data))?.len
+            if on_disk != s.db.file_len {
+                fail Problem { why: "photos were scanned since this page was started; close and reopen Face Grouper first" }
+            }
+            let plan = plan_delete(s.db, s.people, b.persons ?? [], b.faces ?? [], b.src ?? "")?
+            let targets = plan.targets(b.include_shared ?? false)
+            // The page says how many files it showed you; if that no longer matches, nothing is deleted.
+            if targets.is_empty() || (b.expect ?? std.u64.MAX) != targets.len() {
+                fail Problem { why: "the choice changed since it was shown; open the delete box again" }
+            }
+            let out = run_delete(s.db, targets, mode, s.data)
+            if out.gone.len() > 0 {
+                let regions: Vec<(u64, u64)> = []
+                for f in s.db.faces {
+                    if out.gone.contains(f.photo) { regions.push((f.thumb_at, f.thumb_len)) }
+                }
+                let fresh = try {
+                    remove_photos(s.data, out.gone, s.db, mut s.people)?
+                } catch {
+                    Problem { why } => fail Problem { why: "${out.gone.len()} files were deleted, but the index could not be updated: $why" },
+                    std.sys.IoError { kind, .. } => fail Problem { why: "${out.gone.len()} files were deleted, but the index could not be updated: ${io_text(kind)}" },
+                }
+                s.db = move fresh
+                let _ = try wipe_thumbs(s.data, regions)
+            }
+            json(Deleted { deleted: out.gone.len() - out.already_gone, already_gone: out.already_gone, failed_count: out.failed.len(), failed: first_failed(out.failed, 20), gen: s.db.file_len })
+        }
+        ROUTE_SCAN_START => {
+            scan_start(mut s, b.roots ?? [], b.photos ?? true, b.videos ?? true)?
+            json(scan_view(s))
+        }
+        ROUTE_SCAN_STOP => {
+            scan_stop(mut s)?
+            json(scan_view(s))
+        }
+        ROUTE_SORT_PREVIEW => {
+            let a = arrange(s.data, b.root ?? "", true, 0, Which.All)?
+            json(sort_out(move a, b.root ?? "", 0, s.db.file_len))
+        }
+        ROUTE_SORT => {
+            if (b.gen ?? std.u64.MAX) != s.db.file_len { fail Problem { why: STALE } }
+            let on_disk = std.sys.Fs.stat(faces_path(s.data))?.len
+            if on_disk != s.db.file_len {
+                fail Problem { why: "photos were scanned since this page was started; close and reopen Face Grouper first" }
+            }
+            let root = b.root ?? ""
+            // The page says how many files it showed you; if that no longer matches, nothing is moved.
+            let before = arrange(s.data, root, true, 0, Which.All)?
+            if before.to_move == 0 || (b.expect ?? std.u64.MAX) != before.to_move {
+                fail Problem { why: "the count changed since it was shown; open the sort box again" }
+            }
+            let a = arrange(s.data, root, false, 0, Which.All)?
+            let fresh = load_db(s.data)?
+            s.db = move fresh
+            let left_empty = if a.list.is_empty() { 0 } else { emptied(a.list)?.len() }
+            json(sort_out(move a, root, left_empty, s.db.file_len))
+        }
+        ROUTE_SORT_UNDO => {
+            if (b.gen ?? std.u64.MAX) != s.db.file_len { fail Problem { why: STALE } }
+            let name = last_list(s.data)
+            if name.is_empty() || name != (b.list ?? "") { fail Problem { why: "there is no sort to put back; open the sort box again" } }
+            let path = std.path.join(s.data, name)
+            let back = unarrange(s.data, path, 0)?
+            // a list that was put back is kept, under a name that no longer counts as the last sort
+            let _ = try std.sys.Fs.rename(path, std.path.join(s.data, "undone-$name"))
+            let fresh = load_db(s.data)?
+            s.db = move fresh
+            json(PutBackOut { back: back.back, not_there: back.not_there, blocked: back.blocked, gen: s.db.file_len })
+        }
+        ROUTE_SORT_EMPTY => {
+            let name = last_list(s.data)
+            if name.is_empty() || name != (b.list ?? "") { fail Problem { why: "there is no sort to tidy up after; open the sort box again" } }
+            let removed = remove_emptied(s.data, std.path.join(s.data, name))?
+            json(RemovedOut { removed: removed.len(), gen: s.db.file_len })
+        }
+        _ => fail Problem { why: "unknown action" },
+    }
+}
+
+priv fn sort_out(move a: Arranged, root: str, left_empty: u64, gen: u64) -> SortOut {
+    let rows: Vec<FolderCount> = []
+    for i in 0..a.rows.len() {
+        if i < 60 { rows.push(FolderCount { name: a.rows[i].name.clone(), count: a.rows[i].count }) }
+    }
+    let why: Vec<Failed> = []
+    for f in a.why_failed { why.push(Failed { path: f.path.clone(), why: f.why.clone() }) }
+    let (_dir, list_name) = split_name(a.list)
+    SortOut {
+        root: root.clone(), to_move: a.to_move, folders: a.folders, in_place: a.in_place, missing: a.missing, elsewhere: a.elsewhere, videos: a.videos,
+        moved: a.moved, failed: a.failed, why_failed: why, rows, more_rows: a.rows.len() - std.num.min(a.rows.len(), 60), list: list_name, emptied: left_empty, gen,
+    }
+}
+
+/// What the sort box needs to open: where the files could go, and what the last sort left behind.
+priv fn sort_last(s: State) -> SortLast needs { std.sys.Fs } {
+    // one "People" folder is offered for every drive that holds scanned files
+    let drives: Vec<str> = []
+    let counts: Vec<u64> = []
+    for p in s.db.photos {
+        let b: [u8] = p.path
+        if b.len() < 3 || b[1] != ':' { continue }
+        let d = std.text.upper(std.text.from_utf8_lossy(b[0..1]))
+        let at = drives.len()
+        for k in 0..drives.len() {
+            if drives[k] == d { at = k }
+        }
+        if at == drives.len() {
+            drives.push(d)
+            counts.push(0)
+        }
+        counts[at] += 1
+    }
+    let order: Vec<u64> = []
+    for k in 0..drives.len() { order.push(k) }
+    order.sort_by { x, y => counts[y].cmp(counts[x]) }
+    let roots: Vec<SortRoot> = []
+    for k in order {
+        let root = "${drives[k]}:\\People"
+        roots.push(SortRoot { root: root.clone(), files: counts[k], exists: (try std.sys.Fs.stat(long_path(root))).is_ok() })
+    }
+    let named: u64 = 0
+    for id in s.people.sorted_ids() {
+        if s.people.is_named(id) { named += 1 }
+    }
+    let name = last_list(s.data)
+    let out = SortLast { list: name.clone(), files: 0, emptied: 0, sample: [], roots, named, gen: s.db.file_len }
+    if !name.is_empty() {
+        let path = std.path.join(s.data, name)
+        let still: Option<u64> = try still_sorted(path)
+        out.files = still ?? 0
+        let found: Option<Vec<str>> = try emptied(path)
+        let empty: Vec<str> = found ?? []
+        out.emptied = empty.len()
+        for i in 0..empty.len() {
+            if i < 8 { out.sample.push(empty[i].clone()) }
+        }
+    }
+    out
+}
+
+priv fn first_failed(all: [Failed], n: u64) -> Vec<Failed> {
+    let out: Vec<Failed> = []
+    for i in 0..all.len() {
+        if i < n { out.push(Failed { path: all[i].path.clone(), why: all[i].why.clone() }) }
+    }
+    out
+}
+
+priv fn post(mut s: State, route: u32, origin: str, body: [u8]) -> http.Response needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Stdio, std.tasks.Tasks, RecycleBin } {
+    // Only this page may change anything: refuse requests coming from another web page, and requests
+    // that do not say where they come from (a browser always says so when a page changes something).
+    if origin != "http://127.0.0.1:${s.port}" && origin != "http://localhost:${s.port}" {
+        return problem(403, "not allowed")
+    }
+    let got = try std.json.decode_bytes<Body>(body)
+    let .Ok(b) = got else { return problem(400, "the request could not be read") }
+    // Face numbers shift when photos are deleted: a page loaded before that must not change anything.
+    if b.gen is .Some(g) {
+        if g != s.db.file_len { return problem(409, STALE) }
+    }
+    scan_tick(mut s)
+    try {
+        act(mut s, route, b)?
+    } catch {
+        Problem { why } => problem(400, why),
+        std.sys.IoError { kind, path } => problem(400, "$path: ${io_text(kind)}"),
+        std.json.Bad { .. } => problem(400, "people.json is damaged"),
+    }
+}
+
+const ROUTE_PAGE: u32 = 0
+const ROUTE_SUMMARY: u32 = 1
+const ROUTE_PEOPLE: u32 = 2
+const ROUTE_SOURCES: u32 = 3
+const ROUTE_PERSON: u32 = 4
+const ROUTE_SUGGEST: u32 = 5
+const ROUTE_SIMILAR: u32 = 6
+const ROUTE_FACE: u32 = 7
+const ROUTE_THUMB: u32 = 8
+const ROUTE_PHOTO: u32 = 9
+const ROUTE_PROGRESS: u32 = 10
+const ROUTE_PAGE_FILE: u32 = 11
+const ROUTE_SCAN: u32 = 12
+const ROUTE_PLACES: u32 = 13
+const ROUTE_FOLDERS: u32 = 14
+const ROUTE_SORT_LAST: u32 = 15
+const ROUTE_CLIP: u32 = 16
+const ROUTE_RENAME: u32 = 20
+const ROUTE_MERGE: u32 = 21
+const ROUTE_MOVE: u32 = 22
+const ROUTE_REJECT: u32 = 23
+const ROUTE_HIDE: u32 = 24
+const ROUTE_REGROUP: u32 = 25
+const ROUTE_REVEAL: u32 = 26
+const ROUTE_DELETE_PREVIEW: u32 = 27
+const ROUTE_DELETE: u32 = 28
+const ROUTE_SCAN_START: u32 = 29
+const ROUTE_SCAN_STOP: u32 = 30
+const ROUTE_SORT_PREVIEW: u32 = 31
+const ROUTE_SORT: u32 = 32
+const ROUTE_SORT_UNDO: u32 = 33
+const ROUTE_SORT_EMPTY: u32 = 34
+const ROUTE_EDIT_OPEN: u32 = 35
+const ROUTE_EDIT_PREVIEW: u32 = 36
+const ROUTE_EDIT_SAVE: u32 = 37
+const ROUTE_CLIP_START: u32 = 38
+const ROUTE_CLIP_STOP: u32 = 39
+const ROUTE_CLIP_FRAME: u32 = 40
+const ROUTE_REVEAL_PATH: u32 = 41
+
+/// Answer one request. `q` is the part of the address after the `?`.
+/// The `id` in an address as a small number; anything too large becomes a number no person or face has.
+priv fn id32(q: [u8]) -> u32 {
+    std.num.min(query_u64(q, "id") ?? 0, 4000000000).to_u32()
+}
+
+/// True when the request was addressed to this computer by its own name. A web page elsewhere that points
+/// its own name at this computer (to read photos through the browser) arrives with that other name.
+priv fn host_ok(host: str, port: str) -> bool {
+    host == "127.0.0.1:$port" || host == "localhost:$port"
+}
+
+pub fn respond(mut s: State, route: u32, q: [u8], origin: str, range: str, body: [u8]) -> http.Response needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Stdio, std.tasks.Tasks, RecycleBin } {
+    if route >= ROUTE_RENAME { return post(mut s, route, origin, body) }
+    let src = query_get(q, "src") ?? ""
+    match route {
+        ROUTE_PAGE | ROUTE_PAGE_FILE => page(s),
+        ROUTE_SUMMARY => json(summary(s)),
+        ROUTE_PEOPLE => json(list_people(s, src)),
+        ROUTE_SOURCES => json(sources(s)),
+        ROUTE_PERSON => json(person_page(s, id32(q), query_u64(q, "offset") ?? 0, std.num.min(query_u64(q, "limit") ?? 300, 2000), src)),
+        ROUTE_SUGGEST => json(suggest(s, std.num.min(query_u64(q, "limit") ?? 30, 200), std.num.max(query_u64(q, "min") ?? 3, 1))),
+        ROUTE_SIMILAR => json(similar(s, id32(q), std.num.min(query_u64(q, "limit") ?? 8, 50))),
+        ROUTE_FACE => face_info(s, q),
+        ROUTE_THUMB => thumb(s, q),
+        ROUTE_PHOTO => photo(s, q, range),
+        ROUTE_PROGRESS => progress(s),
+        ROUTE_SCAN => {
+            scan_tick(mut s)
+            json(scan_view(s))
+        }
+        ROUTE_PLACES => json(places(mut s)),
+        ROUTE_FOLDERS => json(folders_in(query_get(q, "path") ?? "")),
+        ROUTE_SORT_LAST => json(sort_last(s)),
+        ROUTE_CLIP => json(clip_view(mut s)),
+        _ => problem(404, "not found"),
+    }
+}
+
+pub layer Site(move state: std.sync.Shared<std.sync.Mutex<State>>): http.App needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Stdio, std.tasks.Tasks, RecycleBin } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/", ROUTE_PAGE)?
+        b.add(.Get, "/index.html", ROUTE_PAGE_FILE)?
+        b.add(.Get, "/api/summary", ROUTE_SUMMARY)?
+        b.add(.Get, "/api/people", ROUTE_PEOPLE)?
+        b.add(.Get, "/api/sources", ROUTE_SOURCES)?
+        b.add(.Get, "/api/person", ROUTE_PERSON)?
+        b.add(.Get, "/api/suggest", ROUTE_SUGGEST)?
+        b.add(.Get, "/api/similar", ROUTE_SIMILAR)?
+        b.add(.Get, "/api/face", ROUTE_FACE)?
+        b.add(.Get, "/thumb", ROUTE_THUMB)?
+        b.add(.Get, "/photo", ROUTE_PHOTO)?
+        b.add(.Get, "/api/progress", ROUTE_PROGRESS)?
+        b.add(.Get, "/api/scan", ROUTE_SCAN)?
+        b.add(.Get, "/api/places", ROUTE_PLACES)?
+        b.add(.Get, "/api/folders", ROUTE_FOLDERS)?
+        b.add(.Get, "/api/sort/last", ROUTE_SORT_LAST)?
+        b.add(.Post, "/api/rename", ROUTE_RENAME)?
+        b.add(.Post, "/api/merge", ROUTE_MERGE)?
+        b.add(.Post, "/api/move", ROUTE_MOVE)?
+        b.add(.Post, "/api/reject", ROUTE_REJECT)?
+        b.add(.Post, "/api/hide", ROUTE_HIDE)?
+        b.add(.Post, "/api/regroup", ROUTE_REGROUP)?
+        b.add(.Post, "/api/reveal", ROUTE_REVEAL)?
+        b.add(.Post, "/api/delete/preview", ROUTE_DELETE_PREVIEW)?
+        b.add(.Post, "/api/delete", ROUTE_DELETE)?
+        b.add(.Post, "/api/scan/start", ROUTE_SCAN_START)?
+        b.add(.Post, "/api/scan/stop", ROUTE_SCAN_STOP)?
+        b.add(.Post, "/api/sort/preview", ROUTE_SORT_PREVIEW)?
+        b.add(.Post, "/api/sort", ROUTE_SORT)?
+        b.add(.Post, "/api/sort/undo", ROUTE_SORT_UNDO)?
+        b.add(.Post, "/api/sort/empty", ROUTE_SORT_EMPTY)?
+        b.add(.Get, "/api/clip", ROUTE_CLIP)?
+        b.add(.Post, "/api/edit/open", ROUTE_EDIT_OPEN)?
+        b.add(.Post, "/api/edit/preview", ROUTE_EDIT_PREVIEW)?
+        b.add(.Post, "/api/edit/save", ROUTE_EDIT_SAVE)?
+        b.add(.Post, "/api/clip/start", ROUTE_CLIP_START)?
+        b.add(.Post, "/api/clip/stop", ROUTE_CLIP_STOP)?
+        b.add(.Post, "/api/clip/frame", ROUTE_CLIP_FRAME)?
+        b.add(.Post, "/api/reveal/path", ROUTE_REVEAL_PATH)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(answer) { return answer }
+        let route = req.route_id()
+        let origin = req.header("Origin") ?? ""
+        let range = req.header("Range") ?? ""
+        let host = req.header("Host") ?? ""
+        let answer = std.sync.Shared.with_mutex(state, { mut s =>
+            if host_ok(host, "${s.port}") { respond(mut s, route, req.query(), origin, range, req.body_bytes()) } else { problem(403, "not allowed") }
+        })
+        // other web pages may not show or load anything from here, and nothing is guessed about a file's kind
+        answer.with_header("Cross-Origin-Resource-Policy", "same-origin").with_header("X-Content-Type-Options", "nosniff")
+    }
+}

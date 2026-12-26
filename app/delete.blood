@@ -1,0 +1,213 @@
+// Deleting photo files that you picked on the People page.
+// This is the only part of the app that removes anything from the photo folders.
+// It only ever touches files that are in the index, chosen by group or by face.
+namespace facegrouper
+
+@derive(Copy, Eq)
+pub enum DeleteMode {
+    /// Move to the Windows Recycle Bin (can be restored from there).
+    Bin
+    /// Delete for good.
+    Forever
+}
+
+/// The Windows Recycle Bin. Whether each file really left is checked afterwards by the caller.
+pub service RecycleBin {
+    fn send(paths: Vec<str>)
+}
+
+pub struct Plan {
+    /// how many faces were picked
+    faces: u64
+    /// every photo that holds a picked face, lowest number first
+    photos: Vec<u32>
+    /// those of them that also hold a face that was not picked (probably another person)
+    shared: Set<u32>
+}
+
+pub fn Plan.targets(p: Plan, include_shared: bool) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for photo in p.photos {
+        if include_shared || !p.shared.contains(photo) { out.push(photo) }
+    }
+    out
+}
+
+/// Work out which photo files a choice of groups, or of single faces, stands for.
+/// With `src` set, a group only stands for its photos inside that place.
+pub fn plan_delete(db: Db, people: People, persons: [u32], faces: [u32], src: str) -> Plan fails { Problem } {
+    let picked: Set<u32> = Set.new()
+    if persons.len() > 0 {
+        let want: Set<u32> = Set.new()
+        for id in persons { let _ = want.insert(id) }
+        if want.contains(0) { fail Problem { why: "the faces in no group cannot be deleted all at once; pick faces instead" } }
+        for id in persons {
+            if !people.persons.contains(id) { fail Problem { why: "no such group" } }
+        }
+        for i in 0..db.faces.len() {
+            if want.contains(people.assign[i]) && in_src(db.photos[db.faces[i].photo.to_u64()].path, src) {
+                let _ = picked.insert(i.to_u32())
+            }
+        }
+    } else {
+        for f in faces {
+            if f.to_u64() >= db.faces.len() { fail Problem { why: "no such face" } }
+            let _ = picked.insert(f)
+        }
+    }
+    if picked.len() == 0 {
+        fail Problem { why: if src.is_empty() { "nothing is picked" } else { "no photos of this choice are in the place you filtered to" } }
+    }
+    let in_plan: Set<u32> = Set.new()
+    for f in picked.items_view() { let _ = in_plan.insert(db.faces[f.to_u64()].photo) }
+    let photos: Vec<u32> = []
+    for p in in_plan.items_view() { photos.push(p) }
+    photos.sort()
+    let shared: Set<u32> = Set.new()
+    for i in 0..db.faces.len() {
+        let photo = db.faces[i].photo
+        if in_plan.contains(photo) && !picked.contains(i.to_u32()) { let _ = shared.insert(photo) }
+    }
+    Plan { faces: picked.len(), photos: move photos, shared: move shared }
+}
+
+priv enum Seen { Here { size: u64 }, Gone, Unreachable }
+
+/// The folder a file sits in, in a form Windows can look up (`G:` becomes `G:\`).
+pub fn parent_dir(path: str) -> str {
+    let dir = split_name(path).0
+    if dir.len() == 2 && dir.ends_with(":") { "$dir\\" } else { dir }
+}
+
+priv fn look(path: str) -> Seen needs { std.sys.Fs } {
+    let got = try std.sys.Fs.stat(long_path(path))
+    if got is .Ok(st) { return .Here(st.len) }
+    // A missing file in a folder that is there is really gone.
+    // A folder that cannot be reached usually means the drive is unplugged.
+    let dir = try std.sys.Fs.stat(long_path(parent_dir(path)))
+    if dir is .Ok(st) {
+        if st.kind is .Dir { return .Gone }
+    }
+    .Unreachable
+}
+
+@derive(std.Json)
+pub struct FolderCount { name: str, count: u64 }
+
+@derive(std.Json)
+pub struct DeletePreview { faces: u64, photos: u64, shared: u64, bytes: u64, bytes_solo: u64, gone: u64, unreachable: u64, folders: Vec<FolderCount>, more_folders: u64 }
+
+/// What would be deleted, without deleting anything.
+pub fn preview_delete(db: Db, plan: Plan) -> DeletePreview needs { std.sys.Fs } {
+    let out = DeletePreview { faces: plan.faces, photos: plan.photos.len(), shared: plan.shared.len(), bytes: 0, bytes_solo: 0, gone: 0, unreachable: 0, folders: [], more_folders: 0 }
+    let count: Map<str, u64> = Map.new()
+    for p in plan.photos {
+        let path = db.photos[p.to_u64()].path
+        let top = top_folder(path)
+        let had = count.lookup(top) ?? 0
+        count.insert(top, had + 1)
+        match look(path) {
+            .Here(n) => {
+                out.bytes += n
+                if !plan.shared.contains(p) { out.bytes_solo += n }
+            }
+            .Gone => { out.gone += 1 }
+            .Unreachable => { out.unreachable += 1 }
+        }
+    }
+    let rows = count.into_entries()
+    rows.sort_by { a, b => if a.1 != b.1 { b.1.cmp(a.1) } else { std.text.cmp(a.0, b.0) } }
+    for i in 0..rows.len() {
+        if i < 6 { out.folders.push(FolderCount { name: rows[i].0.clone(), count: rows[i].1 }) } else { out.more_folders += 1 }
+    }
+    out
+}
+
+@derive(std.Json)
+pub struct Failed { path: str, why: str }
+
+pub struct Outcome {
+    /// photos whose file is no longer on disk: these leave the index
+    gone: Set<u32>
+    /// how many of those had already been deleted by something else
+    already_gone: u64
+    /// path and reason of every file that is still there
+    failed: Vec<Failed>
+}
+
+pub fn now_text() -> str needs { std.sys.Clock } {
+    let got = try std.time.local(std.sys.Clock.wall())
+    if got is .Ok(t) { std.time.format_civil(t, "%Y-%m-%d %H:%M:%S") } else { "unknown time" }
+}
+
+pub fn append_text(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.Append)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, text)?
+}
+
+/// Delete the files of these photos. Nothing else is touched.
+pub fn run_delete(db: Db, targets: [u32], mode: DeleteMode, dir: str) -> Outcome needs { std.sys.Fs, std.sys.Clock, RecycleBin } {
+    let out = Outcome { gone: Set.new(), already_gone: 0, failed: [] }
+    let todo: Vec<u32> = []
+    for p in targets {
+        let path = db.photos[p.to_u64()].path
+        match look(path) {
+            .Here(_) => { todo.push(p) }
+            .Gone => {
+                let _ = out.gone.insert(p)
+                out.already_gone += 1
+            }
+            .Unreachable => { out.failed.push(Failed { path: path.clone(), why: "the folder is not reachable (is the drive plugged in?)" }) }
+        }
+    }
+    let removed: Vec<u32> = []
+    if mode == DeleteMode.Forever {
+        for p in todo {
+            let path = db.photos[p.to_u64()].path
+            let done = try std.sys.Fs.remove(long_path(path))
+            if done is .Err(e) {
+                out.failed.push(Failed { path: path.clone(), why: io_text(e.kind) })
+            } else if look(path) is .Here(_) {
+                out.failed.push(Failed { path: path.clone(), why: "it is still there after deleting" })
+            } else {
+                removed.push(p)
+            }
+        }
+    } else {
+        // Windows does not put a file with a very long path in the Recycle Bin: it deletes it
+        // straight away instead. Such files are left alone here and reported.
+        let short: Vec<u32> = []
+        let paths: Vec<str> = []
+        for p in todo {
+            let path = db.photos[p.to_u64()].path
+            if std.utf16.utf8_to_utf16(path).len() < 248 {
+                short.push(p)
+                paths.push(path.replace("/", "\\"))
+            } else {
+                out.failed.push(Failed { path: path.clone(), why: "the path is too long for the Recycle Bin; use Delete forever for this one" })
+            }
+        }
+        if paths.len() > 0 { RecycleBin.send(paths) }
+        for p in short {
+            let path = db.photos[p.to_u64()].path
+            if look(path) is .Here(_) {
+                out.failed.push(Failed { path: path.clone(), why: "Windows could not move it to the Recycle Bin (is the photo open in another program?)" })
+            } else {
+                removed.push(p)
+            }
+        }
+    }
+    // A plain list of what was deleted and when, kept next to the index.
+    if removed.len() > 0 {
+        let when = now_text()
+        let how = if mode == DeleteMode.Bin { "recycle bin" } else { "deleted forever" }
+        let lines = ""
+        for p in removed {
+            lines.push("$when\t$how\t${db.photos[p.to_u64()].path}\n")
+        }
+        let _ = try append_text(std.path.join(dir, "deleted.log"), lines)
+    }
+    for p in removed { let _ = out.gone.insert(p) }
+    out
+}

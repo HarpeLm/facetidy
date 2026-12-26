@@ -1,0 +1,28 @@
+# build output
+dist/
+scratch/
+engine/target/
+app/.blood/
+*.exe
+*.dll
+*.pdb
+*.o
+*.obj
+# the face models are downloaded by scripts/get-models.ps1, not stored here
+models/
+*.onnx
+# never commit personal data
+people.json
+faces.jsonl
+*.jsonl
+thumbs.bin
+moved-*.tsv
+people.backup-*.json
+progress.json
+data/
+.env
+*.log
+__pycache__/
+# local reports of the open-source pipeline
+FORK_REPORT.md
+SANITIZATION_REPORT.md

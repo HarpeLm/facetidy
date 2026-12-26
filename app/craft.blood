@@ -1,0 +1,529 @@
+// The picture maths of the editors: Light Craft (light and colour) and Photo Craft (crop, turn,
+// straighten, heal a spot). Everything here works on plain pixels and never touches a file.
+//
+// One `render` makes both the small picture the page shows while you move a slider and the
+// full-size picture that is saved, so what you see is what you get.
+//
+// Order of the steps: heal spots (on the photo as it was taken) -> turn, mirror, straighten, crop
+// -> light and colour -> edge darkening -> sharpening.
+namespace facegrouper
+
+/// A pixel file starts with 8 letters and 4 numbers (width, height, full width, full height).
+pub const RAW_HEAD: u64 = 24
+const RAW_MAGIC: str = "FGRAW001"
+
+/// `px` holds the 24 header bytes, then red, green, blue for every pixel, row by row.
+/// `fw` x `fh` is the size of the photo this picture was made from (the same, or larger).
+pub struct Img { w: u64, h: u64, fw: u64, fh: u64, px: Vec<u8> }
+
+/// A spot to heal. `x`, `y` are 0..1 across and down the photo as taken; `r` is its radius as a part of the long side.
+@derive(std.Json) pub struct Spot { x: f32, y: f32, r: f32 }
+
+/// Everything the sliders and tools say. Light and colour values run from -1 to 1 (0 changes nothing),
+/// `sharpen` from 0 to 1. `turns` are quarter turns to the right, `angle` is in degrees,
+/// `crop` is left, top, right, bottom as 0..1 of the straightened picture (empty: keep all).
+@derive(std.Json)
+pub struct Look {
+    exposure: f32, contrast: f32, highlights: f32, shadows: f32, whites: f32, blacks: f32,
+    temp: f32, tint: f32, saturation: f32, vibrance: f32, sharpen: f32, vignette: f32,
+    turns: u32, flip: bool, angle: f32, crop: Vec<f32>, spots: Vec<Spot>,
+}
+
+priv fn put_u32(mut px: Vec<u8>, at: u64, v: u64) {
+    for k in 0..4 { px[at + k] = ((v >> (k * 8)) & 255).to_u8() }
+}
+
+priv fn get_u32(px: [u8], at: u64) -> u64 {
+    let v: u64 = 0
+    for k in 0..4 { v = v | (px[at + k].to_u64() << (k * 8)) }
+    v
+}
+
+/// An all-black picture of this size.
+pub fn blank(w: u64, h: u64, fw: u64, fh: u64) -> Img {
+    let px = std.Vec.zeroed_u8(RAW_HEAD + w * h * 3)
+    let magic: [u8] = RAW_MAGIC
+    for i in 0..8 { px[i] = magic[i] }
+    put_u32(mut px, 8, w)
+    put_u32(mut px, 12, h)
+    put_u32(mut px, 16, fw)
+    put_u32(mut px, 20, fh)
+    Img { w, h, fw, fh, px: move px }
+}
+
+/// Take the bytes of a pixel file written by the face engine.
+pub fn img_from(move px: Vec<u8>) -> Img fails { Problem } {
+    let magic: [u8] = RAW_MAGIC
+    if px.len() < RAW_HEAD { fail Problem { why: "the picture could not be read" } }
+    for i in 0..8 {
+        if px[i] != magic[i] { fail Problem { why: "the picture could not be read" } }
+    }
+    let w = get_u32(px, 8)
+    let h = get_u32(px, 12)
+    let fw = get_u32(px, 16)
+    let fh = get_u32(px, 20)
+    if w == 0 || h == 0 || w > 65535 || h > 65535 || px.len() != RAW_HEAD + w * h * 3 { fail Problem { why: "the picture could not be read" } }
+    Img { w, h, fw, fh, px: move px }
+}
+
+priv fn clamp01(x: f32) -> f32 {
+    if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x }
+}
+
+priv fn clampi(x: i64, lo: i64, hi: i64) -> i64 {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+/// Where pixel (x, y) starts in `px`. Positions outside the picture use the nearest edge pixel.
+priv fn at(img: Img, x: i64, y: i64) -> u64 {
+    let cx = clampi(x, 0, img.w.to_i64() - 1).to_u64()
+    let cy = clampi(y, 0, img.h.to_i64() - 1).to_u64()
+    RAW_HEAD + (cy * img.w + cx) * 3
+}
+
+priv fn to_byte(x: f32) -> u8 {
+    if x <= 0.0 { 0 } else if x >= 255.0 { 255 } else { (x + 0.5).to_u8() }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Photo Craft: heal a spot
+// ---------------------------------------------------------------------------------------------
+
+const RING: u64 = 48
+const TWO_PI: f32 = 6.2831855
+
+/// Heal one spot: copy a patch of the photo from nearby that fits best, then bend its brightness and
+/// colour so it meets the edge of the spot without a seam. The fine grain of the patch is kept,
+/// which is what makes skin or a wall look real instead of smeared.
+priv fn heal_one(mut img: Img, sp: Spot) {
+    let w = img.w.to_i64()
+    let h = img.h.to_i64()
+    let long = std.num.max(img.w, img.h).to_f32()
+    let rad = std.f32.max(2.0, std.f32.min(sp.r, 0.25) * long)
+    let cx = clamp01(sp.x) * img.w.to_f32()
+    let cy = clamp01(sp.y) * img.h.to_f32()
+
+    // points on the edge of the spot, and the colours of the photo there
+    let cs: Vec<f32> = []
+    let sn: Vec<f32> = []
+    let bx: Vec<i64> = []
+    let by: Vec<i64> = []
+    let edge: Vec<f32> = []
+    for k in 0..RING {
+        let (s, c) = std.f32.sin_cos(k.to_f32() * TWO_PI / RING.to_f32())
+        cs.push(c)
+        sn.push(s)
+        let x = std.f32.floor(cx + rad * c).to_i64()
+        let y = std.f32.floor(cy + rad * s).to_i64()
+        bx.push(x)
+        by.push(y)
+        let i = at(img, x, y)
+        edge.push(img.px[i].to_f32())
+        edge.push(img.px[i + 1].to_f32())
+        edge.push(img.px[i + 2].to_f32())
+    }
+
+    // look around for the patch whose edge is most like the edge of the spot
+    let found = false
+    let best: f32 = 0.0
+    let off_x: i64 = 0
+    let off_y: i64 = 0
+    let reach = std.f32.ceil(rad).to_i64() + 1
+    for ring in 0..2 {
+        let dist = rad * (2.3 + 1.3 * ring.to_f32())
+        for d in 0..12 {
+            let (s, c) = std.f32.sin_cos((d.to_f32() + 0.5 * ring.to_f32()) * TWO_PI / 12.0)
+            let ox = std.f32.round(dist * c).to_i64()
+            let oy = std.f32.round(dist * s).to_i64()
+            let px = std.f32.floor(cx).to_i64() + ox
+            let py = std.f32.floor(cy).to_i64() + oy
+            if px - reach < 0 || py - reach < 0 || px + reach >= w || py + reach >= h { continue }
+            let cost: f32 = 0.0
+            for k in 0..RING {
+                let i = at(img, bx[k] + ox, by[k] + oy)
+                for ch in 0..3 {
+                    let diff = edge[k * 3 + ch] - img.px[i + ch].to_f32()
+                    cost += diff * diff
+                }
+            }
+            if !found || cost < best {
+                found = true
+                best = cost
+                off_x = ox
+                off_y = oy
+            }
+        }
+    }
+
+    // how far the patch is off at each edge point (with no patch: the edge colour itself, which gives a smooth fill)
+    let miss: Vec<f32> = []
+    for k in 0..RING {
+        if found {
+            let i = at(img, bx[k] + off_x, by[k] + off_y)
+            for ch in 0..3 { miss.push(edge[k * 3 + ch] - img.px[i + ch].to_f32()) }
+        } else {
+            for ch in 0..3 { miss.push(edge[k * 3 + ch]) }
+        }
+    }
+
+    let y0 = std.f32.floor(cy - rad).to_i64()
+    let y1 = std.f32.ceil(cy + rad).to_i64()
+    let x0 = std.f32.floor(cx - rad).to_i64()
+    let x1 = std.f32.ceil(cx + rad).to_i64()
+    let y = y0
+    while y <= y1 {
+        let x = x0
+        while x <= x1 {
+            if x >= 0 && y >= 0 && x < w && y < h {
+                let dx = x.to_f32() + 0.5 - cx
+                let dy = y.to_f32() + 0.5 - cy
+                let rho2 = (dx * dx + dy * dy) / (rad * rad)
+                if rho2 < 1.0 {
+                    // spread the misses of the edge smoothly over the inside of the circle
+                    let sum: f32 = 0.0
+                    let m0: f32 = 0.0
+                    let m1: f32 = 0.0
+                    let m2: f32 = 0.0
+                    for k in 0..RING {
+                        let den = std.f32.max(1.0 - 2.0 * (dx * cs[k] + dy * sn[k]) / rad + rho2, 0.0001)
+                        let p = (1.0 - rho2) / den
+                        sum += p
+                        m0 += p * miss[k * 3]
+                        m1 += p * miss[k * 3 + 1]
+                        m2 += p * miss[k * 3 + 2]
+                    }
+                    let here = at(img, x, y)
+                    let s0: f32 = 0.0
+                    let s1: f32 = 0.0
+                    let s2: f32 = 0.0
+                    if found {
+                        let from = at(img, x + off_x, y + off_y)
+                        s0 = img.px[from].to_f32()
+                        s1 = img.px[from + 1].to_f32()
+                        s2 = img.px[from + 2].to_f32()
+                    }
+                    // soft edge, so the last pixels of the circle fade into the photo
+                    let rho = std.f32.sqrt(rho2)
+                    let t: f32 = 1.0
+                    if rho > 0.8 {
+                        let e = (1.0 - rho) / 0.2
+                        t = e * e * (3.0 - 2.0 * e)
+                    }
+                    let o0 = img.px[here].to_f32()
+                    let o1 = img.px[here + 1].to_f32()
+                    let o2 = img.px[here + 2].to_f32()
+                    img.px[here] = to_byte(o0 + (s0 + m0 / sum - o0) * t)
+                    img.px[here + 1] = to_byte(o1 + (s1 + m1 / sum - o1) * t)
+                    img.px[here + 2] = to_byte(o2 + (s2 + m2 / sum - o2) * t)
+                }
+            }
+            x += 1
+        }
+        y += 1
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Photo Craft: turn, mirror, straighten, crop
+// ---------------------------------------------------------------------------------------------
+
+/// The picture after turning, mirroring, straightening and (if asked) cropping.
+priv fn reshape(src: Img, look: Look, use_crop: bool) -> Img {
+    let w = src.w.to_f32()
+    let h = src.h.to_f32()
+    let turns = look.turns % 4
+    let odd = turns % 2 == 1
+    let wt = if odd { h } else { w }
+    let ht = if odd { w } else { h }
+    let angle = std.f32.clamp(look.angle, -45.0, 45.0)
+    let straight = std.f32.abs(angle) < 0.01
+    let (sn, cs) = std.f32.sin_cos(if straight { 0.0 } else { angle * TWO_PI / 360.0 })
+    // a tilted picture is enlarged just enough that no empty corner shows
+    let zoom = cs + std.f32.max(wt / ht, ht / wt) * std.f32.abs(sn)
+    let fw = wt / zoom
+    let fh = ht / zoom
+
+    let x0: f32 = 0.0
+    let y0: f32 = 0.0
+    let x1: f32 = 1.0
+    let y1: f32 = 1.0
+    if use_crop && look.crop.len() == 4 {
+        x0 = clamp01(look.crop[0])
+        y0 = clamp01(look.crop[1])
+        x1 = clamp01(look.crop[2])
+        y1 = clamp01(look.crop[3])
+        if x1 < x0 + 0.02 || y1 < y0 + 0.02 {
+            x0 = 0.0
+            y0 = 0.0
+            x1 = 1.0
+            y1 = 1.0
+        }
+    }
+    let whole_w = std.num.max(std.f32.floor(fw + 0.001).to_i64(), 1)
+    let whole_h = std.num.max(std.f32.floor(fh + 0.001).to_i64(), 1)
+    let left = clampi(std.f32.round(x0 * fw).to_i64(), 0, whole_w - 1)
+    let top = clampi(std.f32.round(y0 * fh).to_i64(), 0, whole_h - 1)
+    let ow = clampi(std.f32.round((x1 - x0) * fw).to_i64(), 1, whole_w - left).to_u64()
+    let oh = clampi(std.f32.round((y1 - y0) * fh).to_i64(), 1, whole_h - top).to_u64()
+
+    // how much of the full-size photo this picture stands for
+    let scale = src.fw.to_f32() / w
+    let out = blank(ow, oh, std.f32.round(ow.to_f32() * scale).to_u64(), std.f32.round(oh.to_f32() * scale).to_u64())
+    let sw = src.w.to_i64()
+    let sh = src.h.to_i64()
+    let to = RAW_HEAD
+    for oy in 0..oh {
+        let v = (top + oy.to_i64()).to_f32() + 0.5 - fh / 2.0
+        for ox in 0..ow {
+            let u = (left + ox.to_i64()).to_f32() + 0.5 - fw / 2.0
+            let tx = wt / 2.0 + u * cs - v * sn
+            let ty = ht / 2.0 + u * sn + v * cs
+            if look.flip { tx = wt - tx }
+            let sx = tx
+            let sy = ty
+            if turns == 1 {
+                sx = ty
+                sy = h - tx
+            } else if turns == 2 {
+                sx = w - tx
+                sy = h - ty
+            } else if turns == 3 {
+                sx = w - ty
+                sy = tx
+            }
+            if straight {
+                let from = at(src, std.f32.floor(sx).to_i64(), std.f32.floor(sy).to_i64())
+                out.px[to] = src.px[from]
+                out.px[to + 1] = src.px[from + 1]
+                out.px[to + 2] = src.px[from + 2]
+            } else {
+                // between four pixels: mix them by how near each one is
+                let gx = sx - 0.5
+                let gy = sy - 0.5
+                let ix = std.f32.floor(gx)
+                let iy = std.f32.floor(gy)
+                let ax = gx - ix
+                let ay = gy - iy
+                let px = clampi(ix.to_i64(), -1, sw)
+                let py = clampi(iy.to_i64(), -1, sh)
+                let a = at(src, px, py)
+                let b = at(src, px + 1, py)
+                let c = at(src, px, py + 1)
+                let d = at(src, px + 1, py + 1)
+                for ch in 0..3 {
+                    let upper = src.px[a + ch].to_f32() * (1.0 - ax) + src.px[b + ch].to_f32() * ax
+                    let lower = src.px[c + ch].to_f32() * (1.0 - ax) + src.px[d + ch].to_f32() * ax
+                    out.px[to + ch] = to_byte(upper * (1.0 - ay) + lower * ay)
+                }
+            }
+            to += 3
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------------------------
+// Light Craft: light and colour
+// ---------------------------------------------------------------------------------------------
+
+/// A stored colour value (0..1) as an amount of light.
+priv fn to_light(v: f32) -> f32 {
+    if v <= 0.04045 { v / 12.92 } else { std.f32.pow((v + 0.055) / 1.055, 2.4) }
+}
+
+/// An amount of light as a stored colour value.
+priv fn from_light(x: f32) -> f32 {
+    if x <= 0.0031308 { x * 12.92 } else { 1.055 * std.f32.pow(x, 1.0 / 2.4) - 0.055 }
+}
+
+/// Blacks, whites, shadows, highlights and contrast on one value between 0 (black) and 1 (white).
+priv fn tone(v: f32, look: Look) -> f32 {
+    let black_in = std.f32.max(0.0, -look.blacks) * 0.12
+    let black_out = std.f32.max(0.0, look.blacks) * 0.12
+    let white_in = 1.0 - std.f32.max(0.0, look.whites) * 0.22
+    let white_out = 1.0 + std.f32.min(0.0, look.whites) * 0.22
+    let g = clamp01(black_out + (v - black_in) / (white_in - black_in) * (white_out - black_out))
+    // shadows act mostly on the dark quarter, highlights on the bright quarter
+    let dark = 1.0 - g
+    g = clamp01(g + look.shadows * 1.52 * g * dark * dark * dark)
+    g = clamp01(g + look.highlights * 1.52 * g * g * g * (1.0 - g))
+    if look.contrast > 0.0 {
+        let steep = if g < 0.5 { 2.0 * g * g } else { 1.0 - 2.0 * (1.0 - g) * (1.0 - g) }
+        g = g + (steep - g) * look.contrast * 0.75
+    } else {
+        g = g + (0.5 - g) * (-look.contrast) * 0.5
+    }
+    clamp01(g)
+}
+
+priv fn is_zero(x: f32) -> bool { std.f32.abs(x) < 0.0005 }
+
+/// True when the light and colour sliders all stand in the middle.
+pub fn light_untouched(look: Look) -> bool {
+    is_zero(look.exposure) && is_zero(look.contrast) && is_zero(look.highlights) && is_zero(look.shadows) && is_zero(look.whites) && is_zero(look.blacks) && is_zero(look.temp) && is_zero(look.tint) && is_zero(look.saturation) && is_zero(look.vibrance) && is_zero(look.vignette)
+}
+
+/// Light and colour, on the picture itself.
+priv fn relight(mut img: Img, look: Look) {
+    if light_untouched(look) { return }
+    // Warmth and tint are weights on red, green and blue; exposure is a weight on all three.
+    let red = std.f32.exp2(0.32 * look.temp)
+    let blue = std.f32.exp2(-0.32 * look.temp)
+    let green = std.f32.exp2(-0.22 * look.tint)
+    let keep = 0.2126 * red + 0.7152 * green + 0.0722 * blue
+    let gain = std.f32.exp2(1.5 * look.exposure) / keep
+    // Each of the 256 possible values of a colour goes through the same steps, so work them out once.
+    let table: Vec<f32> = []
+    for ch in 0..3 {
+        let weight = gain * (if ch == 0 { red } else if ch == 1 { green } else { blue })
+        for v in 0..256 {
+            let light = std.f32.min(to_light(v.to_f32() / 255.0) * weight, 1.0)
+            table.push(tone(from_light(light), look))
+        }
+    }
+    let colour = !is_zero(look.saturation) || !is_zero(look.vibrance)
+    let strength = 1.0 + look.saturation
+    let edges = !is_zero(look.vignette)
+    let half_w = img.w.to_f32() / 2.0
+    let half_h = img.h.to_f32() / 2.0
+    let i = RAW_HEAD
+    for y in 0..img.h {
+        let ny = (y.to_f32() + 0.5 - half_h) / half_h
+        for x in 0..img.w {
+            let r = table[img.px[i].to_u64()]
+            let g = table[256 + img.px[i + 1].to_u64()]
+            let b = table[512 + img.px[i + 2].to_u64()]
+            if colour {
+                let grey = 0.299 * r + 0.587 * g + 0.114 * b
+                let most = std.f32.max(r, std.f32.max(g, b))
+                let least = std.f32.min(r, std.f32.min(g, b))
+                // vibrance changes dull colours more than strong ones
+                let k = std.f32.max(0.0, strength * (1.0 + look.vibrance * (1.0 - (most - least))))
+                r = grey + (r - grey) * k
+                g = grey + (g - grey) * k
+                b = grey + (b - grey) * k
+            }
+            if edges {
+                let nx = (x.to_f32() + 0.5 - half_w) / half_w
+                let far = (nx * nx + ny * ny) / 2.0
+                let amount = far * (0.5 + 0.5 * far)
+                if look.vignette > 0.0 {
+                    let f = 1.0 - 0.7 * look.vignette * amount
+                    r = r * f
+                    g = g * f
+                    b = b * f
+                } else {
+                    let f = -0.5 * look.vignette * amount
+                    r = r + (1.0 - r) * f
+                    g = g + (1.0 - g) * f
+                    b = b + (1.0 - b) * f
+                }
+            }
+            img.px[i] = to_byte(r * 255.0)
+            img.px[i + 1] = to_byte(g * 255.0)
+            img.px[i + 2] = to_byte(b * 255.0)
+            i += 3
+        }
+    }
+}
+
+/// Sharpen: compare each pixel with a blurred copy and push it away from the blur.
+/// The blur is wider on a larger picture, so the small preview and the saved photo look alike.
+priv fn sharpen(mut img: Img, amount: f32) {
+    if amount < 0.005 { return }
+    let w = img.w
+    let h = img.h
+    let r = std.num.max(std.f32.round(std.num.max(w, h).to_f32() / 1400.0).to_u64(), 1)
+    let span = (2 * r + 1).to_f32()
+    let row = w * 3
+    // blur along the rows
+    let wide = std.Vec.zeroed_u8(row * h)
+    for y in 0..h {
+        let line = RAW_HEAD + y * row
+        for ch in 0..3 {
+            let sum: u32 = 0
+            for k in 0..(2 * r + 1) {
+                let x = if k < r { 0 } else { std.num.min(k - r, w - 1) }
+                sum += img.px[line + x * 3 + ch].to_u32()
+            }
+            for x in 0..w {
+                wide[y * row + x * 3 + ch] = to_byte(sum.to_f32() / span)
+                let add = std.num.min(x + r + 1, w - 1)
+                let drop = if x >= r { x - r } else { 0 }
+                sum = sum + img.px[line + add * 3 + ch].to_u32() - img.px[line + drop * 3 + ch].to_u32()
+            }
+        }
+    }
+    // blur down the columns, and sharpen as each row is finished
+    let sums: Vec<u32> = std.Vec.filled(row, 0u32)
+    for k in 0..(2 * r + 1) {
+        let y = if k < r { 0 } else { std.num.min(k - r, h - 1) }
+        for j in 0..row { sums[j] = sums[j] + wide[y * row + j].to_u32() }
+    }
+    let push = 1.6 * std.f32.min(amount, 1.0)
+    for y in 0..h {
+        let line = RAW_HEAD + y * row
+        for j in 0..row {
+            let was = img.px[line + j].to_f32()
+            img.px[line + j] = to_byte(was + (was - sums[j].to_f32() / span) * push)
+        }
+        let add = std.num.min(y + r + 1, h - 1)
+        let drop = if y >= r { y - r } else { 0 }
+        for j in 0..row { sums[j] = sums[j] + wide[add * row + j].to_u32() - wide[drop * row + j].to_u32() }
+    }
+}
+
+/// The edited picture. `use_crop` false shows the whole straightened picture (the page needs that while the crop frame is set).
+pub fn render(src: Img, look: Look, use_crop: bool) -> Img {
+    let out = if look.spots.is_empty() {
+        reshape(src, look, use_crop)
+    } else {
+        let healed = Img { w: src.w, h: src.h, fw: src.fw, fh: src.fh, px: src.px.clone() }
+        for i in 0..look.spots.len() {
+            if i < 200 { heal_one(mut healed, look.spots[i]) }
+        }
+        reshape(healed, look, use_crop)
+    }
+    relight(mut out, look)
+    sharpen(mut out, look.sharpen)
+    out
+}
+
+/// A look that changes nothing.
+pub fn plain_look() -> Look {
+    Look {
+        exposure: 0.0, contrast: 0.0, highlights: 0.0, shadows: 0.0, whites: 0.0, blacks: 0.0,
+        temp: 0.0, tint: 0.0, saturation: 0.0, vibrance: 0.0, sharpen: 0.0, vignette: 0.0,
+        turns: 0, flip: false, angle: 0.0, crop: [], spots: [],
+    }
+}
+
+/// The picture as a BMP file, which every browser shows and which needs no packing.
+pub fn to_bmp(img: Img) -> Vec<u8> {
+    let row = (img.w * 3 + 3) / 4 * 4
+    let size = 54 + row * img.h
+    let out = std.Vec.zeroed_u8(size)
+    out[0] = 'B'
+    out[1] = 'M'
+    put_u32(mut out, 2, size)
+    put_u32(mut out, 10, 54)
+    put_u32(mut out, 14, 40)
+    put_u32(mut out, 18, img.w)
+    put_u32(mut out, 22, img.h)
+    out[26] = 1
+    out[28] = 24
+    put_u32(mut out, 34, row * img.h)
+    put_u32(mut out, 38, 2835)
+    put_u32(mut out, 42, 2835)
+    // rows go bottom to top, and the colours blue, green, red
+    for y in 0..img.h {
+        let from = RAW_HEAD + (img.h - 1 - y) * img.w * 3
+        let to = 54 + y * row
+        for x in 0..img.w {
+            out[to + x * 3] = img.px[from + x * 3 + 2]
+            out[to + x * 3 + 1] = img.px[from + x * 3 + 1]
+            out[to + x * 3 + 2] = img.px[from + x * 3]
+        }
+    }
+    out
+}

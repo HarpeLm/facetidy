@@ -1,0 +1,165 @@
+// One file to hand out.
+//
+// `facegrouper pack <out.exe>` writes a copy of this program with the face engine, its two models
+// and the page put on its end:
+//
+//   [this program][face engine][face finder model][face matcher model][page][footer]
+//
+// The footer is 8 letters ("FGPACK01") and five numbers of 8 bytes each: the four sizes and a stamp
+// that is different for every packing. Started without a command, such a file unpacks those parts
+// into the Face Grouper folder of the user (once per stamp), puts itself there, makes shortcuts and
+// opens the page. Photos and the data folder are never part of this and are never touched by it.
+namespace facegrouper
+
+const PACK_MAGIC: str = "FGPACK01"
+const PACK_FOOT: u64 = 48
+
+pub struct Packed { engine: u64, finder: u64, matcher: u64, page: u64, stamp: u64, start: u64 }
+
+/// Where a pack is to be put on this PC, and what it should do there.
+pub struct Setup { home: str, shortcuts: bool }
+
+priv fn put_u64(mut out: Vec<u8>, v: u64) {
+    for k in 0..8 { out.push(((v >> (k * 8)) & 255).to_u8()) }
+}
+
+priv fn get_u64(b: [u8], at: u64) -> u64 {
+    let v: u64 = 0
+    for k in 0..8 { v = v | (b[at + k].to_u64() << (k * 8)) }
+    v
+}
+
+pub fn engine_in(home: str) -> str { std.path.join(home, "face-grouper.exe") }
+pub fn page_in(home: str) -> str { std.path.join(home, "ui.html") }
+pub fn data_in(home: str) -> str { std.path.join(home, "data") }
+pub fn app_in(home: str) -> str { std.path.join(home, "FaceGrouper.exe") }
+priv fn models_in(home: str) -> str { std.path.join(home, "models") }
+const FINDER: str = "face_detection_yunet_2023mar.onnx"
+const MATCHER: str = "face_recognition_sface_2021dec.onnx"
+priv fn finder_in(home: str) -> str { std.path.join(models_in(home), FINDER) }
+priv fn matcher_in(home: str) -> str { std.path.join(models_in(home), MATCHER) }
+priv fn stamp_in(home: str) -> str { std.path.join(home, "packed.txt") }
+
+pub fn size_of(path: str) -> u64 needs { std.sys.Fs } {
+    let got = try std.sys.Fs.stat(path)
+    if got is .Ok(st) { st.len } else { std.u64.MAX }
+}
+
+/// What is packed onto the end of this program file, if anything.
+pub fn read_pack(exe: str) -> Option<Packed> needs { std.sys.Fs } {
+    let len = size_of(exe)
+    if len == std.u64.MAX || len < PACK_FOOT { return .None }
+    let opened = try std.sys.Fs.open(exe, std.sys.OpenHow.Read)
+    let .Ok(fd) = opened else { return .None }
+    defer std.sys.Fs.close_quiet(move fd)
+    let got = try std.sys.Fs.read_exact_at(fd, len - PACK_FOOT, PACK_FOOT)
+    let .Ok(foot) = got else { return .None }
+    let magic: [u8] = PACK_MAGIC
+    for i in 0..8 {
+        if foot[i] != magic[i] { return .None }
+    }
+    let p = Packed { engine: get_u64(foot, 8), finder: get_u64(foot, 16), matcher: get_u64(foot, 24), page: get_u64(foot, 32), stamp: get_u64(foot, 40), start: 0 }
+    // sizes that do not fit in the file mean this is not a pack after all
+    if p.engine > len || p.finder > len || p.matcher > len || p.page > len { return .None }
+    let parts = p.engine + p.finder + p.matcher + p.page + PACK_FOOT
+    if parts > len { return .None }
+    p.start = len - parts
+    .Some(p)
+}
+
+priv fn copy_piece(from: std.os.Fd, at: u64, len: u64, to: std.os.Fd) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let done: u64 = 0
+    while done < len {
+        let n = std.num.min(len - done, 4194304)
+        let piece = std.sys.Fs.read_exact_at(from, at + done, n)?
+        std.sys.Fs.write_all(to, piece)?
+        done += n
+    }
+}
+
+priv fn append_file(path: str, to: std.os.Fd) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, Problem } {
+    let len = size_of(path)
+    if len == std.u64.MAX || len == 0 { fail Problem { why: "cannot read $path" } }
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    copy_piece(fd, 0, len, to)?
+    len
+}
+
+/// Write the one file to hand out.
+pub fn pack(exe: str, out: str, engine: str, models: str, page: str) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, Problem } {
+    // the program part of this file (a file that is itself a pack is not packed twice)
+    let own = if read_pack(exe) is .Some(p) { p.start } else { size_of(exe) }
+    let to = std.sys.Fs.open(out, std.sys.OpenHow.ReadWriteCreateTrunc)?
+    defer std.sys.Fs.close_quiet(move to)
+    let from = std.sys.Fs.open(exe, std.sys.OpenHow.Read)?
+    defer std.sys.Fs.close_quiet(move from)
+    copy_piece(from, 0, own, to)?
+    let foot: Vec<u8> = std.bytes.of_str(PACK_MAGIC)
+    put_u64(mut foot, append_file(engine, to)?)
+    put_u64(mut foot, append_file(std.path.join(models, FINDER), to)?)
+    put_u64(mut foot, append_file(std.path.join(models, MATCHER), to)?)
+    put_u64(mut foot, append_file(page, to)?)
+    put_u64(mut foot, std.sys.Clock.wall().ns.to_u64())
+    std.sys.Fs.write_all(to, foot)?
+    std.sys.Fs.sync(to, std.os.SyncMode.Stable)?
+    size_of(out)
+}
+
+priv fn write_part(exe: std.os.Fd, at: u64, len: u64, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let to = std.sys.Fs.open(path, std.sys.OpenHow.ReadWriteCreateTrunc)?
+    defer std.sys.Fs.close_quiet(move to)
+    copy_piece(exe, at, len, to)?
+}
+
+/// True when this pack is already unpacked in `home`.
+pub fn is_unpacked(p: Packed, home: str) -> bool needs { std.sys.Fs } {
+    let noted: Option<str> = try std.sys.Fs.read_text(stamp_in(home))
+    let same = (noted ?? "").trim() == "${p.stamp}"
+    same && size_of(engine_in(home)) == p.engine && size_of(finder_in(home)) == p.finder && size_of(matcher_in(home)) == p.matcher && size_of(page_in(home)) == p.page
+}
+
+/// Put the packed parts into `home`. The data folder (names, faces found) is only made if missing, never changed.
+pub fn unpack(exe: str, p: Packed, home: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(models_in(home))?
+    std.sys.Fs.make_dir_all(data_in(home))?
+    if is_unpacked(p, home) { return }
+    let fd = std.sys.Fs.open(exe, std.sys.OpenHow.Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let at = p.start
+    write_part(fd, at, p.engine, engine_in(home))?
+    at += p.engine
+    write_part(fd, at, p.finder, finder_in(home))?
+    at += p.finder
+    write_part(fd, at, p.matcher, matcher_in(home))?
+    at += p.matcher
+    write_part(fd, at, p.page, page_in(home))?
+    std.sys.Fs.write(stamp_in(home), std.bytes.of_str("${p.stamp}\n"))?
+}
+
+priv fn wide(s: str) -> Vec<u16> {
+    let out: Vec<u16> = []
+    std.utf16.utf8_to_utf16_into(s, mut out)
+    out.push(0)
+    out
+}
+
+/// Making Windows shortcuts (.lnk files).
+pub service Shortcuts {
+    /// place: 0 = Desktop, 1 = Start menu (then `name` is the title), 2 = `name` is the full path of the .lnk file.
+    fn make(place: i32, name: str, target: str, dir: str) -> bool
+}
+
+pub layer Shortcuts.Windows: Shortcuts needs { Shell } {
+    fn make(place: i32, name: str, target: str, dir: str) -> bool {
+        Shell.fg_shortcut(place, wide(name), wide(target), wide(dir)) == 0
+    }
+}
+
+/// A shortcut on the Desktop and one in the Start menu. `link` gives one exact place instead (used by the tests).
+pub fn make_shortcuts(target: str, home: str, link: str) -> bool needs { Shortcuts } {
+    if !link.is_empty() { return Shortcuts.make(2, link, target, home) }
+    let desk = Shortcuts.make(0, "Face Grouper", target, home)
+    let menu = Shortcuts.make(1, "Face Grouper", target, home)
+    desk && menu
+}

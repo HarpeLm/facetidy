@@ -1,0 +1,216 @@
+// Video Craft: cut a piece out of a video, or save one frame of it as a photo.
+// The cutting itself is done by FFmpeg (the free video tool the scanner also uses); this file
+// decides what to ask of it, starts it, watches it and reports. The original video is only read.
+namespace facegrouper
+
+/// The clip being saved (one at a time). `length_ms` is how long the clip will be.
+pub struct ClipJob { running: bool, done: bool, ok: bool, stopping: bool, pid: u32, out: str, length_ms: u64, problem: str }
+
+pub fn no_clip() -> ClipJob { ClipJob { running: false, done: false, ok: false, stopping: false, pid: 0, out: "", length_ms: 0, problem: "" } }
+
+@derive(std.Json) pub struct ClipView { running: bool, done: bool, ok: bool, problem: str, pct: f32, path: str, name: str, folder: str, bytes: u64 }
+@derive(std.Json) pub struct FrameSaved { path: str, name: str, folder: str, bytes: u64 }
+
+priv fn progress_file(data: str) -> str { std.path.join(work_dir(data), "clip-progress.txt") }
+priv fn clip_log(data: str) -> str { std.path.join(work_dir(data), "clip.log") }
+
+/// FFmpeg next to the app is used before one found on the PATH (the same rule as the face engine).
+priv fn ffmpeg_exe(s: State) -> str needs { std.sys.Fs } {
+    let dir = split_name(s.engine).0
+    let near = "$dir\\ffmpeg.exe"
+    if exists(near) { return near }
+    let tools = "$dir\\tools\\ffmpeg.exe"
+    if exists(tools) { return tools }
+    "ffmpeg"
+}
+
+priv fn three(n: u64) -> str { if n < 10 { "00$n" } else if n < 100 { "0$n" } else { "$n" } }
+
+/// 83456 -> "83.456", the way FFmpeg wants a moment in seconds.
+priv fn seconds_text(ms: u64) -> str { "${ms / 1000}.${three(ms % 1000)}" }
+
+/// 83456 -> "1m23s", for the name of the new file.
+priv fn moment_text(ms: u64) -> str {
+    let total = ms / 1000
+    if total >= 3600 { "${total / 3600}h${two(total / 60 % 60)}m${two(total % 60)}s" } else { "${total / 60}m${two(total % 60)}s" }
+}
+
+priv fn to_ms(seconds: f32) -> u64 {
+    if seconds <= 0.0 { 0 } else { std.f32.round(std.f32.min(seconds, 360000.0) * 1000.0).to_u64() }
+}
+
+/// The path of an indexed video.
+priv fn video_path(s: State, photo: u32) -> str needs { std.sys.Fs } fails { Problem } {
+    if photo.to_u64() >= s.db.photos.len() { fail Problem { why: "no such video" } }
+    if !s.db.photos[photo.to_u64()].video { fail Problem { why: "This is a photo, not a video." } }
+    let path = s.db.photos[photo.to_u64()].path.clone()
+    if !exists(long_path(path)) { fail Problem { why: "The file is not reachable (is the drive plugged in?)" } }
+    path
+}
+
+/// Is this FFmpeg still running? Windows is asked for the program with this number.
+priv fn alive(pid: u32) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command("tasklist.exe")
+    cmd.args = ["/FI", "PID eq $pid", "/FO", "CSV", "/NH"]
+    cmd.stdout = std.sys.Stream.Capture
+    cmd.stderr = std.sys.Stream.Null
+    let got = try std.sys.Process.run_status(cmd)
+    if got is .Ok(out) { lower(out.stdout).contains("ffmpeg") && out.stdout.contains("\"$pid\"") } else { false }
+}
+
+priv fn last_line(path: str) -> str needs { std.sys.Fs } {
+    let got = try std.sys.Fs.read(path)
+    let .Ok(bytes) = got else { return "" }
+    let last = ""
+    for line in std.text.from_utf8_lossy(bytes).lines() {
+        let t = line.trim()
+        if !t.is_empty() { last = t.clone() }
+    }
+    last
+}
+
+/// What FFmpeg has written about its progress so far.
+priv fn progress_text(data: str) -> str needs { std.sys.Fs } {
+    let got = try std.sys.Fs.read(progress_file(data))
+    if got is .Ok(bytes) { std.text.from_utf8_lossy(bytes) } else { "" }
+}
+
+/// How many thousandths of a second of the clip are written, from FFmpeg's progress notes.
+priv fn written_ms(text: str) -> u64 {
+    let key = "out_time_ms="
+    let found = try std.text.rfind(text, key)
+    let .Ok(at) = found else { return 0 }
+    let b: [u8] = text
+    let n: u64 = 0
+    let i = at + key.len()
+    while i < b.len() && b[i] >= '0' && b[i] <= '9' && n < 1000000000000000 {
+        n = n * 10 + (b[i] - '0').to_u64()
+        i += 1
+    }
+    // FFmpeg calls this value "ms" but counts in millionths of a second
+    n / 1000
+}
+
+/// Look at the running FFmpeg, and close the job when it has ended.
+pub fn clip_tick(mut s: State) needs { std.sys.Fs, std.sys.Process } {
+    if !s.clip.running { return }
+    if alive(s.clip.pid) { return }
+    let finished = progress_text(s.data).contains("progress=end")
+    let size = size_of(long_path(s.clip.out))
+    s.clip.running = false
+    s.clip.done = true
+    s.clip.ok = finished && !s.clip.stopping && size != std.u64.MAX && size > 0
+    if !s.clip.ok {
+        // a half-written clip is of no use: only the new file is removed, never the original
+        remove_quiet(long_path(s.clip.out))
+        s.clip.problem = if s.clip.stopping { "Stopped. Nothing was saved." } else {
+            let why = last_line(clip_log(s.data))
+            if why.is_empty() { "FFmpeg could not cut this video." } else { "FFmpeg could not cut this video: $why" }
+        }
+    }
+}
+
+pub fn clip_view(mut s: State) -> ClipView needs { std.sys.Fs, std.sys.Process } {
+    clip_tick(mut s)
+    let out = ClipView { running: s.clip.running, done: s.clip.done, ok: s.clip.ok, problem: s.clip.problem.clone(), pct: 0.0, path: "", name: "", folder: "", bytes: 0 }
+    if s.clip.running && s.clip.length_ms > 0 {
+        out.pct = std.f32.min(written_ms(progress_text(s.data)).to_f32() / s.clip.length_ms.to_f32(), 0.99)
+    }
+    if s.clip.done && s.clip.ok {
+        out.pct = 1.0
+        out.path = s.clip.out.clone()
+        let (folder, name) = split_name(s.clip.out)
+        out.folder = folder
+        out.name = name
+        out.bytes = size_of(long_path(s.clip.out))
+    }
+    out
+}
+
+/// Start saving the part of a video between two moments (in seconds) as a new file next to it.
+/// `exact` re-makes the picture so the clip starts on the very frame asked for; without it the
+/// video is copied untouched, which is fast and loses nothing but may start a moment early.
+pub fn clip_start(mut s: State, photo: u32, start: f32, end: f32, exact: bool, mute: bool) needs { std.sys.Fs, std.sys.Process } fails { Problem, std.sys.IoError } {
+    clip_tick(mut s)
+    if s.clip.running { fail Problem { why: "A clip is being saved. Wait until it is done, or stop it." } }
+    let path = video_path(s, photo)?
+    let from = to_ms(start)
+    let to = to_ms(end)
+    if to < from + 200 { fail Problem { why: "The end must come after the start." } }
+    if !has_ffmpeg(mut s) { fail Problem { why: "FFmpeg is not installed on this PC, and cutting a video needs it." } }
+    let (folder, name) = split_name(path)
+    let ext = if exact { "mp4" } else { extension(path) }
+    let out = spare_name(folder, stem_of(name), "clip ${moment_text(from)}-${moment_text(to)}", ext)?
+    std.sys.Fs.make_dir_all(work_dir(s.data))?
+    remove_quiet(progress_file(s.data))
+
+    let cmd = std.sys.command(ffmpeg_exe(s))
+    cmd.args = ["-hide_banner", "-nostdin", "-n", "-loglevel", "error", "-ss", seconds_text(from), "-to", seconds_text(to), "-i", path.clone(), "-map", "0:v:0"]
+    if mute { cmd.args.push("-an") } else {
+        cmd.args.push("-map")
+        cmd.args.push("0:a?")
+    }
+    let more: Vec<str> = if exact {
+        ["-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k"]
+    } else {
+        ["-c", "copy", "-avoid_negative_ts", "make_zero"]
+    }
+    for a in more { cmd.args.push(a.clone()) }
+    if ext == "mp4" || ext == "m4v" || ext == "mov" {
+        cmd.args.push("-movflags")
+        cmd.args.push("+faststart")
+    }
+    cmd.args.push("-progress")
+    cmd.args.push(progress_file(s.data))
+    cmd.args.push(out.clone())
+    cmd.stdout = std.sys.Stream.File { path: clip_log(s.data), append: false }
+    cmd.stderr = std.sys.Stream.MergeStdout
+    let options = std.sys.SpawnOptions {
+        stdin: std.sys.StdinMode.Null, stdout: std.sys.Stream.File { path: clip_log(s.data), append: false },
+        stderr: std.sys.Stream.MergeStdout, own_group: false, reset_sigpipe: false, detached: false,
+    }
+    let child = std.sys.spawn_io(cmd, options)?
+    let pid = child.pid()
+    match child.detach() {
+        .Ok(_n) => {}
+        .Err(e) => {
+            end_child(move e)
+            fail Problem { why: "FFmpeg could not be started." }
+        }
+    }
+    s.clip = ClipJob { running: true, done: false, ok: false, stopping: false, pid, out, length_ms: to - from, problem: "" }
+}
+
+/// Stop the clip that is being saved. The half-written file is removed when FFmpeg has gone.
+pub fn clip_stop(mut s: State) needs { std.sys.Fs, std.sys.Process } {
+    clip_tick(mut s)
+    if !s.clip.running { return }
+    s.clip.stopping = true
+    let cmd = std.sys.command("taskkill.exe")
+    cmd.args = ["/PID", "${s.clip.pid}", "/F"]
+    cmd.stdout = std.sys.Stream.Null
+    cmd.stderr = std.sys.Stream.Null
+    let _ = try std.sys.Process.run_status(cmd)
+    clip_tick(mut s)
+}
+
+/// Save the picture a video shows at one moment as a JPEG next to it.
+pub fn clip_frame(mut s: State, photo: u32, at: f32) -> FrameSaved needs { std.sys.Fs, std.sys.Process } fails { Problem, std.sys.IoError } {
+    let path = video_path(s, photo)?
+    if !has_ffmpeg(mut s) { fail Problem { why: "FFmpeg is not installed on this PC, and saving a frame needs it." } }
+    let moment = to_ms(at)
+    let (folder, name) = split_name(path)
+    let out = spare_name(folder, stem_of(name), "frame ${moment_text(moment)}", "jpg")?
+    let cmd = std.sys.command(ffmpeg_exe(s))
+    cmd.args = ["-hide_banner", "-nostdin", "-n", "-loglevel", "error", "-ss", seconds_text(moment), "-i", path.clone(), "-frames:v", "1", "-update", "1", "-q:v", "2", out.clone()]
+    cmd.stdout = std.sys.Stream.Null
+    cmd.stderr = std.sys.Stream.Capture
+    let got = std.sys.Process.run_status(cmd)?
+    let size = size_of(long_path(out))
+    if size == std.u64.MAX || size == 0 {
+        remove_quiet(long_path(out))
+        let why = got.stderr.trim()
+        fail Problem { why: if why.is_empty() { "No picture could be taken at this moment of the video." } else { "No picture could be taken: $why" } }
+    }
+    FrameSaved { path: out.clone(), name: split_name(out).1, folder, bytes: size }
+}
