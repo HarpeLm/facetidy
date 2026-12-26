@@ -408,15 +408,15 @@ canvas.hist { flex: 1; min-width: 0; height: 58px; border-radius: 12px; backgrou
 #craft .stage.vid { grid-template-rows: minmax(0, 1fr) auto auto; place-items: stretch; background: none; box-shadow: none; border-radius: 0; overflow: visible; }
 #craft video.clip { width: 100%; height: 100%; min-height: 0; object-fit: contain; background: #000; border-radius: 20px; }
 #craft .novid { display: grid; place-items: center; text-align: center; padding: 30px; color: var(--ink-2); background: #0e0e12; border-radius: 20px; }
-.reel { position: relative; height: 62px; margin-top: 12px; border-radius: 14px; background: #17181d; touch-action: none; user-select: none; cursor: pointer; }
-.reel canvas { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: 14px; }
-.reel .dim { position: absolute; top: 0; bottom: 0; background: rgba(0, 0, 0, .66); pointer-events: none; }
-.reel .dim.l { left: 0; border-radius: 14px 0 0 14px; } .reel .dim.r { right: 0; border-radius: 0 14px 14px 0; }
-.reel .sel { position: absolute; top: 0; bottom: 0; border: 3px solid var(--accent); border-left-width: 13px; border-right-width: 13px; border-radius: 13px; pointer-events: none; box-shadow: 0 0 18px hsl(var(--h) 100% 55% / .35); }
-.reel .grip { position: absolute; top: -4px; bottom: -4px; width: 34px; margin-left: -17px; cursor: ew-resize; display: grid; place-items: center; }
-.reel .grip::after { content: ''; width: 3px; height: 20px; border-radius: 2px; background: rgba(255, 255, 255, .92); }
-.reel .grip.l { margin-left: -4px; } .reel .grip.r { margin-left: -30px; }
-.reel .head { position: absolute; top: -5px; bottom: -5px; width: 3px; margin-left: -1.5px; border-radius: 2px; background: #fff; box-shadow: 0 0 0 1px rgba(0, 0, 0, .55); pointer-events: none; }
+#craft .reel { position: relative; height: 62px; margin-top: 12px; border-radius: 14px; background: #17181d; touch-action: none; user-select: none; cursor: pointer; }
+#craft .reel canvas { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: 14px; }
+#craft .reel .dim { position: absolute; top: 0; bottom: 0; background: rgba(0, 0, 0, .66); pointer-events: none; }
+#craft .reel .dim.l { left: 0; border-radius: 14px 0 0 14px; } #craft .reel .dim.r { right: 0; border-radius: 0 14px 14px 0; }
+#craft .reel .sel { position: absolute; top: 0; bottom: 0; border: 3px solid var(--accent); border-left-width: 13px; border-right-width: 13px; border-radius: 13px; pointer-events: none; box-shadow: 0 0 18px hsl(var(--h) 100% 55% / .35); }
+#craft .reel .grip { position: absolute; top: -4px; bottom: -4px; width: 34px; margin-left: -17px; cursor: ew-resize; display: grid; place-items: center; }
+#craft .reel .grip::after { content: ''; width: 3px; height: 20px; border-radius: 2px; background: rgba(255, 255, 255, .92); }
+#craft .reel .grip.l { margin-left: -4px; } #craft .reel .grip.r { margin-left: -30px; }
+#craft .reel .head { position: absolute; top: -5px; bottom: -5px; width: 3px; margin-left: -1.5px; border-radius: 2px; background: #fff; box-shadow: 0 0 0 1px rgba(0, 0, 0, .55); pointer-events: none; }
 .transport { display: flex; align-items: center; gap: 12px; margin-top: 10px; color: var(--ink-2); font-variant-numeric: tabular-nums; font-size: 14px; }
 .transport .btn.round svg { width: 14px; height: 14px; }
 .transport .grow { flex: 1; }

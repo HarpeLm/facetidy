@@ -8,6 +8,20 @@ Free. Open source. Runs on your own PC — nothing is uploaded anywhere. 🔒</p
   <sub>▶️ Click the animation to watch the full one-minute explainer.</sub>
 </p>
 
+## 📸 Take a look
+
+<p align="center">
+  <img src="docs/screenshots/people.jpg" alt="The People page: one card per person, with a count of photos, videos and faces" width="900"><br>
+  <sub>Everyone in your library on one page. The people here are drawn — this is a made-up demo library, not anyone's real photos.</sub>
+</p>
+
+| | |
+|---|---|
+| <img src="docs/screenshots/person.jpg" alt="One person's page with every face found" width="440"><br>👤 **One person, every photo.** All of Mia's faces in one place. | <img src="docs/screenshots/same-person.jpg" alt="The Same person? page comparing two groups" width="440"><br>🔀 **Same person?** Leo with and without a cap: merge in one click. |
+| <img src="docs/screenshots/viewer.jpg" alt="A photo open in the viewer with the face marked" width="440"><br>🖼️ **See the whole photo.** The face it found is marked, the path is shown. | <img src="docs/screenshots/sort.jpg" alt="The Sort dialog showing how many files go into each folder" width="440"><br>📂 **Sort into folders.** You see exactly what will move before it moves. |
+| <img src="docs/screenshots/light-craft.jpg" alt="Light Craft: sliders for light and colour" width="440"><br>🎚️ **Light Craft.** Light and colour, ready-made looks, Auto. | <img src="docs/screenshots/photo-craft.jpg" alt="Photo Craft: a crop frame over a photo" width="440"><br>✂️ **Photo Craft.** Crop, turn, mirror, straighten, heal a spot. |
+| <img src="docs/screenshots/video-craft.jpg" alt="Video Craft: a filmstrip with the part to keep selected" width="440"><br>🎬 **Video Craft.** Drag the two ends to cut a clip, or save one frame. | 🔒 **All of this runs on your own PC.**<br>No account, no cloud, no upload. |
+
 ---
 
 ## 🤔 What is it?
