@@ -152,6 +152,8 @@ blood test           # run the Blood tests
 .\dist\facetidy-app.exe serve --data .\scratch\data --port 8795 --ui .\app\ui.html --engine .\dist\facetidy-engine.exe
 ```
 
+To use the face engine by itself, see the [engine command line guide](docs/engine.md).
+
 ### 🗂️ What is where
 
 | Folder | What is in it |
