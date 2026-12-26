@@ -3,6 +3,8 @@
 <p align="center"><b>Sorts your photos and videos by the people in them.</b><br>
 Free. Open source. Runs on your own PC — nothing is uploaded anywhere. 🔒</p>
 
+<p align="center"><a href="https://github.com/adb-lab/facetidy/releases/latest/download/FaceTidy.exe"><b>⬇️ Download for Windows</b></a> &nbsp;·&nbsp; <a href="https://adb-lab.github.io/facetidy/">🌐 Website</a> &nbsp;·&nbsp; <a href="CONTRIBUTING.md">🤝 Help build it</a></p>
+
 https://github.com/user-attachments/assets/6a360d18-e297-47fc-9a51-a6880e2009bc
 
 <p align="center"><sub>▶️ Press play for the one-minute explainer, with a narrator, music and sound. 🔊<br>If it does not play, <a href="https://github.com/adb-lab/facetidy/raw/main/docs/facetidy-explainer.mp4">download the video</a>.</sub></p>
@@ -34,6 +36,18 @@ It is a small Windows app. It opens as a page in your browser, but it runs **onl
 > 🩸 + 🦀 **Built with [Blood](https://github.com/anomalyco/blood) and [Rust](https://www.rust-lang.org/).**
 > The app itself — the local server, the sorting, the photo editing maths — is written in **Blood**.
 > The face engine — reading photos and videos, finding faces, comparing them — is written in **Rust**.
+
+## 🔎 Is this what you are looking for?
+
+FaceTidy is a good fit if you want to:
+
+- 📂 **sort photos by face on Windows**, into one real folder per person
+- 🔒 group faces **offline**, as an alternative to the face groups in Google Photos
+- 💽 clean up an old backup drive with thousands of mixed photos and videos
+- 👤 find every photo **and video** of one person
+- 🧰 use a small **digiKam alternative** just for people (digiKam is a full photo manager and does far more)
+
+It is not a backup tool, a cloud gallery or a phone app.
 
 ## ✨ What it can do
 
@@ -72,6 +86,17 @@ It is a small Windows app. It opens as a page in your browser, but it runs **onl
 - 🎞️ Videos and Video Craft need **FFmpeg**, a free video tool. Install it once with: `winget install Gyan.FFmpeg.Essentials`
 - 🛡️ The file is not signed with a paid certificate, so Windows may show a "Windows protected your PC" notice the first time. That is normal for small free apps; build it yourself if you prefer.
 - 📦 It needs the Microsoft Visual C++ runtime, which most PCs already have.
+
+## ⚡ How fast is it?
+
+Real runs on one laptop (Ryzen 5 7640HS), photos on a USB drive, 25–26 December 2026:
+
+| | Photos | Time | Speed |
+|---|---|---|---|
+| 🦀 **FaceTidy** face scan | 21,117 | about 17 minutes | **about 1,240 a minute** |
+| digiKam 9.2 face scan | 62,331 | about 5 hours 50 minutes | about 180 a minute |
+
+Please read these fairly: it is one run of each, on one PC, and the two sets of photos were not the same. FaceTidy used only the processor, no graphics card. Your speed depends on your PC and your drive. If you time it on yours, [tell us](../../issues) — numbers only, no photos.
 
 ## 🧠 How it works
 
@@ -135,7 +160,7 @@ blood test           # run the Blood tests
 | `engine/` | 🦀 The Rust face engine: reads photos and videos, finds and measures faces, and turns photos into raw pixels and back for the editors. |
 | `tests/` | End-to-end tests in Python that drive the real app on made-up pictures. |
 | `scripts/` | Model download and build scripts. |
-| `docs/` | The explainer video and pictures for this page. |
+| `docs/` | The [website](https://adb-lab.github.io/facetidy/), the explainer video and the pictures for this page. |
 
 ### ✅ Tests
 
@@ -153,7 +178,7 @@ The Python tests need Python 3 with **Pillow** (`pip install pillow`), and `craf
 
 ## 🤝 Contributing
 
-Everyone is welcome — whether you fix a typo, report a bug, improve the look, or add a feature. Read [CONTRIBUTING.md](CONTRIBUTING.md) to get going. Ideas that would help a lot:
+Everyone is welcome — whether you fix a typo, report a bug, improve the look, or add a feature. Read [CONTRIBUTING.md](CONTRIBUTING.md) to get going. New here? Start with a [good first issue](https://github.com/adb-lab/facetidy/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22). Ideas that would help a lot:
 
 - 🐧 macOS and Linux support (the shortcut and recycle-bin parts are Windows-only today)
 - 🌍 Translations of the page
@@ -167,6 +192,7 @@ One firm rule: **never put real photos, faces, names or personal file paths in a
 - Blood is a very young language (pre-alpha), so the app may need changes when Blood changes.
 - Face grouping is good but not perfect: expect to merge a few groups by hand, and children's faces change a lot over the years.
 - Edited photos are always saved as JPEG.
+- It reads JPG, PNG, WebP, TIFF, BMP and GIF. iPhone HEIC photos are not supported yet.
 - Windows only for now.
 - Please use face grouping only on photos you have the right to organise, and respect the people in them.
 
