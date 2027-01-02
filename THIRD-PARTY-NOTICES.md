@@ -60,10 +60,10 @@ Taken from `engine/Cargo.lock`. Each library's full licence text is in its sourc
 | flate2 | 1.1.11 | MIT OR Apache-2.0 |
 | gif | 0.14.2 | MIT OR Apache-2.0 |
 | half | 2.7.1 | MIT OR Apache-2.0 |
-| heifer | 1.12.1 | MIT OR Apache-2.0 |
-| heifer-core | 1.1.0 | MIT OR Apache-2.0 |
-| heifer-hevc-dec | 1.12.0 | MIT OR Apache-2.0 |
-| heifer-isobmff | 1.11.0 | MIT OR Apache-2.0 |
+| heifer | 1.13.0 | MIT OR Apache-2.0 |
+| heifer-core | 1.2.0 | MIT OR Apache-2.0 |
+| heifer-hevc-dec | 1.13.0 | MIT OR Apache-2.0 |
+| heifer-isobmff | 1.12.0 | MIT OR Apache-2.0 |
 | hermit-abi | 0.5.3 | MIT OR Apache-2.0 |
 | httpdate | 1.0.4 | MIT OR Apache-2.0 |
 | image | 0.25.10 | MIT OR Apache-2.0 |
